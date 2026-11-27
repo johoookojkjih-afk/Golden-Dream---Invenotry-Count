@@ -1,0 +1,6 @@
+{
+  "name": "Markhor ERP",
+  "description": "Collaborative real-time and offline-first team inventory management app with instant multi-phone sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

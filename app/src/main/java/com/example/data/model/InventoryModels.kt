@@ -1,0 +1,536 @@
+package com.example.data.model
+
+import com.example.util.QuantityAndSortUtils.isZeroQty
+import com.example.util.QuantityAndSortUtils.roundQty3
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val activeWorkspaceId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+enum class CountSessionStatus(val label: String) {
+    ACTIVE("ACTIVE"),
+    LOCKED("LOCKED"),
+}
+
+enum class AbcPriorityClass(
+    val code: String,
+    val title: String,
+    val cadenceLabel: String,
+    val description: String,
+) {
+    A(
+        code = "A",
+        title = "Class A · Critical",
+        cadenceLabel = "Weekly Count",
+        description = "High-value or fast-moving SKUs counted weekly",
+    ),
+    B(
+        code = "B",
+        title = "Class B · Standard",
+        cadenceLabel = "Monthly Count",
+        description = "Core inventory SKUs counted monthly",
+    ),
+    C(
+        code = "C",
+        title = "Class C · Consumables",
+        cadenceLabel = "Quarterly Count",
+        description = "Low-cost supplies & consumables counted quarterly",
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): AbcPriorityClass = when (raw?.trim()?.uppercase()) {
+            "A" -> A
+            "C" -> C
+            else -> B
+        }
+
+        fun fromRawOrNull(raw: String?): AbcPriorityClass? = when (raw?.trim()?.uppercase()) {
+            "A" -> A
+            "B" -> B
+            "C" -> C
+            else -> null
+        }
+    }
+}
+
+@IgnoreExtraProperties
+data class Workspace(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val ownerId: String = "",
+    val joinCode: String = "",
+    val memberUids: List<String> = emptyList(),
+    val memberCount: Long = 1L,
+    val blindCountMode: Boolean = false,
+    val activeSessionId: String = "",
+    val activeSessionTitle: String = "",
+    val activeSessionStatus: String = CountSessionStatus.ACTIVE.label,
+    val activeSessionScopeWarehouseId: String = "",
+    val activeSessionScopeWarehouseName: String = "",
+    val activeSessionScopeCategory: String = "",
+    val activeSessionScopeAbcClass: String = "",
+    val activeSessionStartedAt: Timestamp? = null,
+    val activeSessionLockedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val hasPendingWrites: Boolean = false,
+) {
+    @get:Exclude
+    val isSessionLocked: Boolean
+        get() = activeSessionStatus.equals(CountSessionStatus.LOCKED.label, ignoreCase = true)
+
+    @get:Exclude
+    val resolvedSessionTitle: String
+        get() = activeSessionTitle.ifBlank { "Continuous Stocktake" }
+}
+
+@IgnoreExtraProperties
+data class CountSession(
+    @DocumentId val id: String = "",
+    val workspaceId: String = "",
+    val title: String = "",
+    val status: String = CountSessionStatus.ACTIVE.label,
+    val scopeWarehouseId: String = "",
+    val scopeWarehouseName: String = "",
+    val scopeCategory: String = "",
+    val scopeAbcClass: String = "",
+    val totalTargetSkus: Long = 0L,
+    val startedByUid: String = "",
+    val startedByName: String = "",
+    val lockedByUid: String = "",
+    val lockedByName: String = "",
+    @ServerTimestamp val startedAt: Timestamp? = null,
+    val lockedAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val hasPendingWrites: Boolean = false,
+) {
+    @get:Exclude
+    val isLocked: Boolean
+        get() = status.equals(CountSessionStatus.LOCKED.label, ignoreCase = true)
+}
+
+@IgnoreExtraProperties
+data class WorkspaceInvite(
+    @DocumentId val id: String = "",
+    val workspaceId: String = "",
+    val workspaceName: String = "",
+    val ownerId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@IgnoreExtraProperties
+data class Warehouse(
+    @DocumentId val id: String = "",
+    val workspaceId: String = "",
+    val code: String = "",
+    val name: String = "",
+    val location: String = "",
+    val managerName: String = "",
+    val isDefault: Boolean = false,
+    val notes: String = "",
+    val updatedByUid: String = "",
+    val updatedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val hasPendingWrites: Boolean = false,
+)
+
+enum class CountVarianceStatus(val label: String) {
+    UNCOUNTED("Uncounted"),
+    MATCH("Match (0)"),
+    SHORTAGE("Short (-)"),
+    OVERAGE("Extra (+)"),
+}
+
+@IgnoreExtraProperties
+data class InventoryItem(
+    @DocumentId val id: String = "",
+    val workspaceId: String = "",
+    val warehouseId: String = "",
+    val warehouseName: String = "",
+    val name: String = "",
+    val sku: String = "",
+    val category: String = "General",
+    val subCategory: String = "",
+    val specifications: String = "",
+    val abcClass: String = "B",
+    val location: String = "",
+    val uom: String = "pcs",
+    val qtyOfPkg: Double = 1.0,
+    val inStockQty: Double = 0.0,
+    val onHoldQty: Double = 0.0,
+    val orderedQty: Double = 0.0,
+    val committedQty: Double = 0.0,
+    val allocatedQty: Double = 0.0,
+    val backOrderQty: Double = 0.0,
+    val inTransitQty: Double = 0.0,
+    val damagedQty: Double = 0.0,
+    val blockedQty: Double = 0.0,
+    val safetyStockQty: Double = 5.0,
+    val leadTimeDays: Long = 0L,
+    val safetyStockDays: Long = 0L,
+    val notes: String = "",
+    val physicalCountQty: Double? = null,
+    val goodCountQty: Double? = null,
+    val damagedCountQty: Double? = null,
+    val countSessionId: String = "",
+    val countSessionTitle: String = "",
+    val packageSummary: String = "",
+    val locationCounts: List<LocationCountBreakdown> = emptyList(),
+    val countedByUid: String = "",
+    val countedByName: String = "",
+    val lastCountedAt: Timestamp? = null,
+    val updatedByUid: String = "",
+    val updatedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val hasPendingWrites: Boolean = false,
+) {
+    @get:Exclude
+    val resolvedAbcClass: AbcPriorityClass
+        get() = AbcPriorityClass.fromRaw(abcClass)
+
+    @get:Exclude
+    val isCounted: Boolean
+        get() = physicalCountQty != null
+
+    @get:Exclude
+    val hasGoodDamagedSplit: Boolean
+        get() = isCounted && (goodCountQty != null || damagedCountQty != null)
+
+    @get:Exclude
+    val effectiveGoodCountQty: Double?
+        get() = physicalCountQty?.let { total ->
+            when {
+                goodCountQty != null -> roundQty3(goodCountQty.coerceAtLeast(0.0))
+                damagedCountQty != null -> roundQty3((total - damagedCountQty).coerceAtLeast(0.0))
+                else -> roundQty3(total.coerceAtLeast(0.0))
+            }
+        }
+
+    @get:Exclude
+    val effectiveDamagedCountQty: Double?
+        get() = physicalCountQty?.let {
+            roundQty3((damagedCountQty ?: 0.0).coerceAtLeast(0.0))
+        }
+
+    @get:Exclude
+    val countVariance: Double?
+        get() = physicalCountQty?.let { roundQty3(it - inStockQty) }
+
+    @get:Exclude
+    val varianceStatus: CountVarianceStatus
+        get() {
+            val v = countVariance ?: return CountVarianceStatus.UNCOUNTED
+            return when {
+                isZeroQty(v) -> CountVarianceStatus.MATCH
+                v < 0.0 -> CountVarianceStatus.SHORTAGE
+                else -> CountVarianceStatus.OVERAGE
+            }
+        }
+
+    @get:Exclude
+    val availableQty: Double
+        get() = roundQty3((inStockQty - committedQty - allocatedQty - onHoldQty - blockedQty - damagedQty).coerceAtLeast(0.0))
+
+    @get:Exclude
+    val packageCount: Double
+        get() = roundQty3(if (qtyOfPkg > 1.0) inStockQty / qtyOfPkg else inStockQty)
+
+    @get:Exclude
+    val isOutOfStock: Boolean
+        get() = roundQty3(inStockQty) <= 0.0
+
+    @get:Exclude
+    val isLowStock: Boolean
+        get() = roundQty3(inStockQty) > 0.0 && roundQty3(inStockQty) <= roundQty3(safetyStockQty)
+}
+
+enum class BatchExpiryStatus(val label: String) {
+    EXPIRED("Expired"),
+    EXPIRING_SOON("Expiring Soon"),
+    VALID("Valid"),
+    NO_EXPIRY("No Expiry / By Received Date"),
+}
+
+@IgnoreExtraProperties
+data class StockBatch(
+    @DocumentId val id: String = "",
+    val workspaceId: String = "",
+    val itemId: String = "",
+    val itemName: String = "",
+    val sku: String = "",
+    val warehouseId: String = "",
+    val warehouseName: String = "",
+    val batchNumber: String = "",
+    val receivedDate: String = "",
+    val manufactureDate: String = "",
+    val expiryDate: String = "",
+    val quantity: Double = 0.0,
+    val uom: String = "kg",
+    val packageSummary: String = "",
+    val notes: String = "",
+    val updatedByUid: String = "",
+    val updatedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val hasPendingWrites: Boolean = false,
+) {
+    @get:Exclude
+    val expiryStatus: BatchExpiryStatus
+        get() = computeExpiryStatus(expiryDate)
+
+    @get:Exclude
+    val daysUntilExpiry: Long?
+        get() = computeDaysUntilExpiry(expiryDate)
+
+    companion object {
+        private val ISO_REGEX = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$")
+
+        fun computeDaysUntilExpiry(expiryDate: String): Long? {
+            val match = ISO_REGEX.matchEntire(expiryDate.trim()) ?: return null
+            return try {
+                val year = match.groupValues[1].toInt()
+                val month = match.groupValues[2].toInt() - 1
+                val day = match.groupValues[3].toInt()
+                val target = java.util.Calendar.getInstance().apply {
+                    set(java.util.Calendar.YEAR, year)
+                    set(java.util.Calendar.MONTH, month)
+                    set(java.util.Calendar.DAY_OF_MONTH, day)
+                    set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }
+                val today = java.util.Calendar.getInstance().apply {
+                    set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }
+                val diffMs = target.timeInMillis - today.timeInMillis
+                diffMs / (1000L * 60L * 60L * 24L)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun computeExpiryStatus(expiryDate: String): BatchExpiryStatus {
+            if (expiryDate.trim().isBlank()) return BatchExpiryStatus.NO_EXPIRY
+            val days = computeDaysUntilExpiry(expiryDate) ?: return BatchExpiryStatus.VALID
+            return when {
+                days < 0L -> BatchExpiryStatus.EXPIRED
+                days <= 30L -> BatchExpiryStatus.EXPIRING_SOON
+                else -> BatchExpiryStatus.VALID
+            }
+        }
+
+        fun todayIsoDate(): String = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            .format(java.util.Date())
+    }
+}
+
+@IgnoreExtraProperties
+data class StockActivity(
+    @DocumentId val id: String = "",
+    val workspaceId: String = "",
+    val itemId: String = "",
+    val itemName: String = "",
+    val action: String = ActivityAction.EDITED.value,
+    val delta: Double = 0.0,
+    val resultingQty: Double = 0.0,
+    val actorUid: String = "",
+    val actorName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @get:Exclude val hasPendingWrites: Boolean = false,
+)
+
+enum class ActivityAction(val value: String) {
+    CREATED("CREATED"),
+    RESTOCKED("RESTOCKED"),
+    DEDUCTED("DEDUCTED"),
+    EDITED("EDITED"),
+    DELETED("DELETED"),
+    MEMBER_JOINED("MEMBER_JOINED"),
+}
+
+@IgnoreExtraProperties
+data class LocationCountBreakdown(
+    val locationName: String = "",
+    val warehouseId: String = "",
+    val warehouseName: String = "",
+    val quantity: Double = 0.0,
+    val uom: String = "pcs",
+    val packageSummary: String = "",
+)
+
+@IgnoreExtraProperties
+data class WarehouseCountBreakdown(
+    val warehouseId: String = "",
+    val warehouseName: String = "",
+    val quantity: Double = 0.0,
+    val uom: String = "pcs",
+)
+
+@IgnoreExtraProperties
+data class BatchCountBreakdown(
+    val batchNumber: String = "",
+    val receivedDate: String = "",
+    val manufactureDate: String = "",
+    val expiryDate: String = "",
+    val warehouseId: String = "",
+    val warehouseName: String = "",
+    val quantity: Double = 0.0,
+    val uom: String = "kg",
+    val expiryStatus: String = BatchExpiryStatus.VALID.label,
+    val packageSummary: String = "",
+) {
+    @get:Exclude
+    val expiryStatusEnum: BatchExpiryStatus
+        get() = when {
+            expiryStatus.equals(BatchExpiryStatus.EXPIRED.label, ignoreCase = true) -> BatchExpiryStatus.EXPIRED
+            expiryStatus.equals(BatchExpiryStatus.EXPIRING_SOON.label, ignoreCase = true) -> BatchExpiryStatus.EXPIRING_SOON
+            expiryStatus.equals(BatchExpiryStatus.NO_EXPIRY.label, ignoreCase = true) ||
+                expiryStatus.equals("No Expiry", ignoreCase = true) ||
+                expiryDate.isBlank() -> BatchExpiryStatus.NO_EXPIRY
+            else -> BatchExpiryStatus.VALID
+        }
+}
+
+@IgnoreExtraProperties
+data class CountHistory(
+    @DocumentId val id: String = "",
+    val workspaceId: String = "",
+    val itemId: String = "",
+    val sku: String = "",
+    val itemName: String = "",
+    val uom: String = "pcs",
+    val erpClosingBalance: Double = 0.0,
+    val physicalCountQty: Double = 0.0,
+    val goodCountQty: Double? = null,
+    val damagedCountQty: Double? = null,
+    val sessionId: String = "",
+    val sessionTitle: String = "",
+    val variance: Double = 0.0,
+    val status: String = "MATCH",
+    val packageSummary: String = "",
+    val warehouseBreakdown: List<WarehouseCountBreakdown> = emptyList(),
+    val locationBreakdown: List<LocationCountBreakdown> = emptyList(),
+    val batchBreakdown: List<BatchCountBreakdown> = emptyList(),
+    val countedByUid: String = "",
+    val countedByName: String = "",
+    val notes: String = "",
+    @ServerTimestamp val countedAt: Timestamp? = null,
+    @get:Exclude val hasPendingWrites: Boolean = false,
+) {
+    @get:Exclude
+    val hasGoodDamagedSplit: Boolean
+        get() = goodCountQty != null || damagedCountQty != null
+
+    @get:Exclude
+    val effectiveGoodCountQty: Double
+        get() = when {
+            goodCountQty != null -> roundQty3(goodCountQty.coerceAtLeast(0.0))
+            damagedCountQty != null -> roundQty3((physicalCountQty - damagedCountQty).coerceAtLeast(0.0))
+            else -> roundQty3(physicalCountQty.coerceAtLeast(0.0))
+        }
+
+    @get:Exclude
+    val effectiveDamagedCountQty: Double
+        get() = roundQty3((damagedCountQty ?: 0.0).coerceAtLeast(0.0))
+
+    @get:Exclude
+    val varianceStatus: CountVarianceStatus
+        get() = when (status) {
+            "SHORT" -> CountVarianceStatus.SHORTAGE
+            "EXTRA" -> CountVarianceStatus.OVERAGE
+            "MATCH" -> CountVarianceStatus.MATCH
+            else -> when {
+                isZeroQty(variance) -> CountVarianceStatus.MATCH
+                variance < 0.0 -> CountVarianceStatus.SHORTAGE
+                else -> CountVarianceStatus.OVERAGE
+            }
+        }
+
+    @get:Exclude
+    val statusLabel: String
+        get() = varianceStatus.label
+}
+
+enum class MessageTagPriority(val label: String) {
+    NOTE("Note"),
+    SHORTAGE_ALERT("Shortage Alert"),
+    EXPIRY_WARNING("Expiry Warning"),
+    URGENT("Urgent"),
+}
+
+@IgnoreExtraProperties
+data class TaggedItemRef(
+    val itemId: String = "",
+    val sku: String = "",
+    val itemName: String = "",
+    val uom: String = "pcs",
+    val erpClosingBalance: Double = 0.0,
+    val physicalCountQty: Double? = null,
+)
+
+@IgnoreExtraProperties
+data class TeamMessage(
+    @DocumentId val id: String = "",
+    val workspaceId: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val text: String = "",
+    val tag: String = MessageTagPriority.NOTE.label,
+    val taggedItems: List<TaggedItemRef> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @get:Exclude val hasPendingWrites: Boolean = false,
+) {
+    @get:Exclude
+    val tagEnum: MessageTagPriority
+        get() = MessageTagPriority.entries.firstOrNull {
+            it.label.equals(tag, ignoreCase = true) || it.name.equals(tag, ignoreCase = true)
+        } ?: MessageTagPriority.NOTE
+}
+
+data class CsvItemDraft(
+    val name: String,
+    val sku: String,
+    val warehouseName: String = "",
+    val category: String = "General",
+    val subCategory: String = "",
+    val specifications: String = "",
+    val location: String = "",
+    val uom: String = "pcs",
+    val qtyOfPkg: Double = 1.0,
+    val inStockQty: Double = 0.0,
+    val onHoldQty: Double = 0.0,
+    val orderedQty: Double = 0.0,
+    val committedQty: Double = 0.0,
+    val allocatedQty: Double = 0.0,
+    val backOrderQty: Double = 0.0,
+    val inTransitQty: Double = 0.0,
+    val damagedQty: Double = 0.0,
+    val blockedQty: Double = 0.0,
+    val safetyStockQty: Double = 5.0,
+    val leadTimeDays: Long = 0L,
+    val safetyStockDays: Long = 0L,
+    val notes: String = "",
+)
+
+data class SyncSnapshot<T>(
+    val data: T,
+    val isFromCache: Boolean,
+    val hasPendingWrites: Boolean,
+)

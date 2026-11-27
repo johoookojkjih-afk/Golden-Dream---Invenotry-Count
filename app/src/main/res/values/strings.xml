@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">Markhor ERP</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="auth_headline">Real-time team inventory, even offline.</string>
+    <string name="auth_subtitle">Sync stock counts across every phone on your team with free-tier Cloud Firestore and automatic offline queuing.</string>
+    <string name="feature_realtime_sync">Instant multi-phone sync</string>
+    <string name="feature_offline_collab">Offline-first team edits</string>
+    <string name="feature_free_cloud">Free cloud workspace</string>
+    <string name="nav_inventory">Inventory</string>
+    <string name="nav_activity">Activity</string>
+    <string name="nav_team">Team</string>
+    <string name="status_synced">Synced</string>
+    <string name="status_syncing">Syncing %1$d edits…</string>
+    <string name="status_offline_queued">Offline · %1$d queued</string>
+    <string name="status_offline_cached">Offline mode</string>
+    <string name="join_team">Join Team</string>
+    <string name="create_workspace">New Workspace</string>
+    <string name="sign_out">Sign out</string>
+    <string name="empty_inventory_title">Waiting for Access Sync</string>
+    <string name="empty_inventory_subtitle">Inventory Master SKUs sync automatically from desktop MS Access (sync.py) or join a teammate\'s workspace.</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+</resources>

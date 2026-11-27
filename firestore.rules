@@ -1,0 +1,639 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidJoinCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidQty(val) {
+      return (val is int || val is float) && val >= 0 && val <= 100000000;
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+             request.auth.uid in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.memberUids;
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+             get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid;
+    }
+
+    function isWorkspaceSessionLocked(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+             'activeSessionStatus' in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data &&
+             get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.activeSessionStatus == 'LOCKED';
+    }
+
+    // Entity Validators
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.activeWorkspaceId is string && data.activeWorkspaceId.size() <= 128;
+    }
+
+    function isValidWorkspaceAuditFields(data) {
+      return (!('blindCountMode' in data) || data.blindCountMode is bool) &&
+             (!('activeSessionId' in data) || (data.activeSessionId is string && data.activeSessionId.size() <= 128)) &&
+             (!('activeSessionTitle' in data) || (data.activeSessionTitle is string && data.activeSessionTitle.size() <= 80)) &&
+             (!('activeSessionStatus' in data) || data.activeSessionStatus in ['ACTIVE', 'LOCKED']) &&
+             (!('activeSessionScopeWarehouseId' in data) || (data.activeSessionScopeWarehouseId is string && data.activeSessionScopeWarehouseId.size() <= 128)) &&
+             (!('activeSessionScopeWarehouseName' in data) || (data.activeSessionScopeWarehouseName is string && data.activeSessionScopeWarehouseName.size() <= 60)) &&
+             (!('activeSessionScopeCategory' in data) || (data.activeSessionScopeCategory is string && data.activeSessionScopeCategory.size() <= 60)) &&
+             (!('activeSessionScopeAbcClass' in data) || data.activeSessionScopeAbcClass in ['', 'A', 'B', 'C']) &&
+             (!('activeSessionStartedAt' in data) || data.activeSessionStartedAt == null || (data.activeSessionStartedAt is timestamp && data.activeSessionStartedAt <= request.time)) &&
+             (!('activeSessionLockedAt' in data) || data.activeSessionLockedAt == null || (data.activeSessionLockedAt is timestamp && data.activeSessionLockedAt <= request.time));
+    }
+
+    function isValidWorkspace(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidJoinCode(data.joinCode) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 50 &&
+             data.memberUids[0] is string &&
+             data.ownerId in data.memberUids &&
+             data.memberCount is int && data.memberCount == data.memberUids.size() &&
+             isValidWorkspaceAuditFields(data);
+    }
+
+    function isValidWorkspaceInvite(data) {
+      return isValidId(data.workspaceId) &&
+             data.workspaceName is string && data.workspaceName.size() >= 2 && data.workspaceName.size() <= 60 &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128;
+    }
+
+    function isValidWarehouse(data) {
+      return isValidId(data.workspaceId) &&
+             data.code is string && data.code.size() >= 1 && data.code.size() <= 24 &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+             data.location is string && data.location.size() <= 100 &&
+             data.managerName is string && data.managerName.size() <= 60 &&
+             data.isDefault is bool &&
+             data.notes is string && data.notes.size() <= 300 &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+             data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 60;
+    }
+
+    function isValidGoodDamagedSplit(data) {
+      return (!('goodCountQty' in data) || data.goodCountQty == null || isValidQty(data.goodCountQty)) &&
+             (!('damagedCountQty' in data) || data.damagedCountQty == null || isValidQty(data.damagedCountQty)) &&
+             (
+               (!('goodCountQty' in data) && !('damagedCountQty' in data)) ||
+               (
+                 ('goodCountQty' in data) && ('damagedCountQty' in data) &&
+                 data.goodCountQty == null && data.damagedCountQty == null &&
+                 (!('physicalCountQty' in data) || data.physicalCountQty == null)
+               ) ||
+               (
+                 ('goodCountQty' in data) && ('damagedCountQty' in data) &&
+                 data.goodCountQty != null && data.damagedCountQty != null &&
+                 ('physicalCountQty' in data) && data.physicalCountQty != null &&
+                 (data.physicalCountQty - (data.goodCountQty + data.damagedCountQty)) >= -0.002 &&
+                 (data.physicalCountQty - (data.goodCountQty + data.damagedCountQty)) <= 0.002
+               )
+             );
+    }
+
+    function isValidPhysicalCountFields(data) {
+      return (!('physicalCountQty' in data) || data.physicalCountQty == null || isValidQty(data.physicalCountQty)) &&
+             isValidGoodDamagedSplit(data) &&
+             (!('countSessionId' in data) || (data.countSessionId is string && data.countSessionId.size() <= 128)) &&
+             (!('countSessionTitle' in data) || (data.countSessionTitle is string && data.countSessionTitle.size() <= 80)) &&
+             (!('packageSummary' in data) || (data.packageSummary is string && data.packageSummary.size() <= 300)) &&
+             (!('locationCounts' in data) || (
+               data.locationCounts is list &&
+               data.locationCounts.size() <= 100 &&
+               (data.locationCounts.size() == 0 || (
+                 data.locationCounts[0] is map &&
+                 data.locationCounts[0].keys().hasOnly([
+                   'locationName', 'warehouseId', 'warehouseName', 'quantity', 'uom', 'packageSummary'
+                 ]) &&
+                 (!('packageSummary' in data.locationCounts[0]) ||
+                  (data.locationCounts[0].packageSummary is string && data.locationCounts[0].packageSummary.size() <= 160))
+               ))
+             )) &&
+             (!('countedByUid' in data) || (data.countedByUid is string && data.countedByUid.size() <= 128)) &&
+             (!('countedByName' in data) || (data.countedByName is string && data.countedByName.size() <= 60)) &&
+             (!('lastCountedAt' in data) || data.lastCountedAt == null || (data.lastCountedAt is timestamp && data.lastCountedAt <= request.time));
+    }
+
+    function isValidStockActivity(data) {
+      return isValidId(data.workspaceId) &&
+             isValidId(data.itemId) &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 80 &&
+             data.action in ['CREATED', 'RESTOCKED', 'DEDUCTED', 'EDITED', 'DELETED', 'MEMBER_JOINED'] &&
+             (data.delta is int || data.delta is float) && data.delta >= -100000000 && data.delta <= 100000000 &&
+             isValidQty(data.resultingQty) &&
+             data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 60;
+    }
+
+    function isValidCountHistory(data) {
+      return isValidId(data.workspaceId) &&
+             isValidId(data.itemId) &&
+             data.sku is string && data.sku.size() <= 32 &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 80 &&
+             data.uom is string && data.uom.size() >= 1 && data.uom.size() <= 24 &&
+             isValidQty(data.erpClosingBalance) &&
+             isValidQty(data.physicalCountQty) &&
+             isValidGoodDamagedSplit(data) &&
+             (!('sessionId' in data) || (data.sessionId is string && data.sessionId.size() <= 128)) &&
+             (!('sessionTitle' in data) || (data.sessionTitle is string && data.sessionTitle.size() <= 80)) &&
+             (data.variance is int || data.variance is float) && data.variance >= -100000000 && data.variance <= 100000000 &&
+             (data.variance - (data.physicalCountQty - data.erpClosingBalance)) >= -0.002 &&
+             (data.variance - (data.physicalCountQty - data.erpClosingBalance)) <= 0.002 &&
+             data.status in ['MATCH', 'SHORT', 'EXTRA'] &&
+             (!('packageSummary' in data) || (data.packageSummary is string && data.packageSummary.size() <= 300)) &&
+             data.warehouseBreakdown is list && data.warehouseBreakdown.size() <= 50 &&
+             (data.warehouseBreakdown.size() == 0 || (
+               data.warehouseBreakdown[0] is map &&
+               data.warehouseBreakdown[0].keys().hasOnly(['warehouseId', 'warehouseName', 'quantity', 'uom'])
+             )) &&
+             data.locationBreakdown is list && data.locationBreakdown.size() <= 100 &&
+             (data.locationBreakdown.size() == 0 || (
+               data.locationBreakdown[0] is map &&
+               data.locationBreakdown[0].keys().hasOnly([
+                 'locationName', 'warehouseId', 'warehouseName', 'quantity', 'uom', 'packageSummary'
+               ]) &&
+               (!('packageSummary' in data.locationBreakdown[0]) ||
+                (data.locationBreakdown[0].packageSummary is string && data.locationBreakdown[0].packageSummary.size() <= 160))
+             )) &&
+             data.batchBreakdown is list && data.batchBreakdown.size() <= 200 &&
+             (data.batchBreakdown.size() == 0 || (
+               data.batchBreakdown[0] is map &&
+               data.batchBreakdown[0].keys().hasOnly([
+                 'batchNumber', 'receivedDate', 'manufactureDate', 'expiryDate',
+                 'warehouseId', 'warehouseName', 'quantity', 'uom', 'expiryStatus', 'packageSummary'
+               ]) &&
+               (!('packageSummary' in data.batchBreakdown[0]) ||
+                (data.batchBreakdown[0].packageSummary is string && data.batchBreakdown[0].packageSummary.size() <= 160))
+             )) &&
+             data.countedByUid is string && data.countedByUid.size() >= 1 && data.countedByUid.size() <= 128 &&
+             data.countedByName is string && data.countedByName.size() >= 1 && data.countedByName.size() <= 60 &&
+             data.notes is string && data.notes.size() <= 300;
+    }
+
+    function isValidStockBatch(data) {
+      return isValidId(data.workspaceId) &&
+             isValidId(data.itemId) &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 80 &&
+             data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 32 &&
+             data.warehouseId is string && data.warehouseId.size() <= 128 &&
+             data.warehouseName is string && data.warehouseName.size() <= 60 &&
+             data.batchNumber is string && data.batchNumber.size() >= 1 && data.batchNumber.size() <= 48 &&
+             (!('receivedDate' in data) || (data.receivedDate is string && data.receivedDate.size() <= 24)) &&
+             data.manufactureDate is string && data.manufactureDate.size() <= 24 &&
+             data.expiryDate is string && data.expiryDate.size() <= 24 &&
+             isValidQty(data.quantity) &&
+             data.uom is string && data.uom.size() >= 1 && data.uom.size() <= 24 &&
+             (!('packageSummary' in data) || (data.packageSummary is string && data.packageSummary.size() <= 160)) &&
+             data.notes is string && data.notes.size() <= 300 &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+             data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 60;
+    }
+
+    function isValidTaggedItemRef(entry) {
+      return entry is map &&
+             entry.keys().hasAll(['itemId', 'sku', 'itemName', 'uom', 'erpClosingBalance']) &&
+             entry.keys().hasOnly(['itemId', 'sku', 'itemName', 'uom', 'erpClosingBalance', 'physicalCountQty']) &&
+             entry.itemId is string && entry.itemId.size() >= 1 && entry.itemId.size() <= 128 &&
+             entry.sku is string && entry.sku.size() <= 32 &&
+             entry.itemName is string && entry.itemName.size() >= 1 && entry.itemName.size() <= 80 &&
+             entry.uom is string && entry.uom.size() >= 1 && entry.uom.size() <= 24 &&
+             isValidQty(entry.erpClosingBalance) &&
+             (!('physicalCountQty' in entry) || entry.physicalCountQty == null || isValidQty(entry.physicalCountQty));
+    }
+
+    function isValidTeamMessage(data) {
+      return isValidId(data.workspaceId) &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+             data.text is string && data.text.size() <= 1000 &&
+             data.tag in ['Note', 'Shortage Alert', 'Expiry Warning', 'Urgent'] &&
+             data.taggedItems is list && data.taggedItems.size() <= 20 &&
+             (data.text.size() >= 1 || data.taggedItems.size() >= 1) &&
+             (data.taggedItems.size() == 0 || isValidTaggedItemRef(data.taggedItems[0]));
+    }
+
+    function isValidCountSession(data) {
+      return isValidId(data.workspaceId) &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+             data.status in ['ACTIVE', 'LOCKED'] &&
+             data.scopeWarehouseId is string && data.scopeWarehouseId.size() <= 128 &&
+             data.scopeWarehouseName is string && data.scopeWarehouseName.size() <= 60 &&
+             data.scopeCategory is string && data.scopeCategory.size() <= 60 &&
+             (!('scopeAbcClass' in data) || data.scopeAbcClass in ['', 'A', 'B', 'C']) &&
+             data.totalTargetSkus is int && data.totalTargetSkus >= 0 && data.totalTargetSkus <= 1000000 &&
+             data.startedByUid is string && data.startedByUid.size() >= 1 && data.startedByUid.size() <= 128 &&
+             data.startedByName is string && data.startedByName.size() >= 1 && data.startedByName.size() <= 60 &&
+             data.lockedByUid is string && data.lockedByUid.size() <= 128 &&
+             data.lockedByName is string && data.lockedByName.size() <= 60 &&
+             (!('lockedAt' in data) || data.lockedAt == null || (data.lockedAt is timestamp && data.lockedAt <= request.time));
+    }
+
+    // 1. Owner-Only User Profiles
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'activeWorkspaceId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'activeWorkspaceId', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeWorkspaceId', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Collaborative Team Workspaces
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn() && isValidId(workspaceId) && (request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       isValidWorkspace(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().memberUids.size() == 1 &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().memberCount == 1 &&
+                       incoming().keys().hasAll(['name', 'ownerId', 'joinCode', 'memberUids', 'memberCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'ownerId', 'joinCode', 'memberUids', 'memberCount', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       isValidWorkspace(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().joinCode == existing().joinCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (
+                           request.auth.uid == existing().ownerId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'blindCountMode',
+                             'activeSessionId', 'activeSessionTitle', 'activeSessionStatus',
+                             'activeSessionScopeWarehouseId', 'activeSessionScopeWarehouseName',
+                             'activeSessionScopeCategory', 'activeSessionScopeAbcClass', 'activeSessionStartedAt', 'activeSessionLockedAt',
+                             'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           !(request.auth.uid in existing().memberUids) &&
+                           (request.auth.uid in incoming().memberUids) &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().memberCount == existing().memberCount + 1 &&
+                           exists(/databases/$(database)/documents/workspaceInvites/$(existing().joinCode)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'updatedAt'])
+                         ) ||
+                         (
+                           request.auth.uid != existing().ownerId &&
+                           (request.auth.uid in existing().memberUids) &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           incoming().memberCount == existing().memberCount - 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(workspaceId) && existing().ownerId == request.auth.uid;
+
+      // 2a. Workspace Warehouses Subcollection
+      match /warehouses/{warehouseId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(warehouseId) && isWorkspaceMember(workspaceId);
+        allow list: if isSignedIn() && isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(warehouseId) &&
+                         isValidWarehouse(incoming()) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().updatedByUid == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'workspaceId', 'code', 'name', 'location', 'managerName',
+                           'isDefault', 'notes', 'updatedByUid', 'updatedByName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'workspaceId', 'code', 'name', 'location', 'managerName',
+                           'isDefault', 'notes', 'updatedByUid', 'updatedByName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isWorkspaceMember(workspaceId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(warehouseId) &&
+                         isValidWarehouse(incoming()) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedByUid == request.auth.uid &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'code', 'name', 'location', 'managerName',
+                           'isDefault', 'notes', 'updatedByUid', 'updatedByName', 'updatedAt'
+                         ]) &&
+                         isWorkspaceMember(workspaceId);
+
+        allow delete: if isSignedIn() && isValidId(workspaceId) && isValidId(warehouseId) && isWorkspaceMember(workspaceId);
+      }
+
+      // 2b. Workspace Inventory Items Subcollection (Synced strictly by MS Access sync.py Admin SDK; Read-Only Master on Mobile)
+      match /items/{itemId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(itemId) && isWorkspaceMember(workspaceId);
+        allow list: if isSignedIn() && isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+
+        // Mobile clients cannot manually create inventory master records; sync.py writes via Admin SDK.
+        allow create: if false;
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(itemId) &&
+                         isWorkspaceMember(workspaceId) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                         incoming().updatedByUid == request.auth.uid &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().updatedByName is string && incoming().updatedByName.size() >= 1 && incoming().updatedByName.size() <= 60 &&
+                         (
+                           // Action A: Physical Stock Count Entry (never alters inStockQty or master attributes; blocked if session locked)
+                           (
+                             !isWorkspaceSessionLocked(workspaceId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'physicalCountQty', 'goodCountQty', 'damagedCountQty',
+                               'countSessionId', 'countSessionTitle',
+                               'packageSummary', 'locationCounts', 'countedByUid', 'countedByName', 'lastCountedAt',
+                               'updatedByUid', 'updatedByName', 'updatedAt'
+                             ]) &&
+                             (!('inStockQty' in existing()) || incoming().inStockQty == existing().inStockQty) &&
+                             isValidPhysicalCountFields(incoming())
+                           ) ||
+                           // Action B: Warehouse Name/ID Denormalization Sync (never alters inStockQty or master attributes)
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'warehouseId', 'warehouseName',
+                               'updatedByUid', 'updatedByName', 'updatedAt'
+                             ]) &&
+                             (!('inStockQty' in existing()) || incoming().inStockQty == existing().inStockQty) &&
+                             (!('warehouseId' in incoming()) || (incoming().warehouseId is string && incoming().warehouseId.size() <= 128)) &&
+                             (!('warehouseName' in incoming()) || (incoming().warehouseName is string && incoming().warehouseName.size() <= 60))
+                           ) ||
+                           // Action C: ABC Cycle Count Priority Classification (Supervisor/owner only; never alters inStockQty or master attributes)
+                           (
+                             isWorkspaceOwner(workspaceId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'abcClass',
+                               'updatedByUid', 'updatedByName', 'updatedAt'
+                             ]) &&
+                             (!('inStockQty' in existing()) || incoming().inStockQty == existing().inStockQty) &&
+                             incoming().abcClass in ['A', 'B', 'C']
+                           )
+                         );
+
+        allow delete: if isSignedIn() && isValidId(workspaceId) && isValidId(itemId) && isWorkspaceMember(workspaceId);
+      }
+
+      // 2b-ii. Workspace Stock Batches / Chemical Expiry Lots Subcollection
+      match /batches/{batchId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(batchId) && isWorkspaceMember(workspaceId);
+        allow list: if isSignedIn() && isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(batchId) &&
+                         isValidStockBatch(incoming()) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().updatedByUid == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'workspaceId', 'itemId', 'itemName', 'sku', 'warehouseId', 'warehouseName',
+                           'batchNumber', 'receivedDate', 'manufactureDate', 'expiryDate', 'quantity', 'uom', 'notes',
+                           'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'workspaceId', 'itemId', 'itemName', 'sku', 'warehouseId', 'warehouseName',
+                           'batchNumber', 'receivedDate', 'manufactureDate', 'expiryDate', 'quantity', 'uom', 'packageSummary', 'notes',
+                           'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isWorkspaceMember(workspaceId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(batchId) &&
+                         isValidStockBatch(incoming()) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().itemId == existing().itemId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedByUid == request.auth.uid &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'itemName', 'sku', 'warehouseId', 'warehouseName',
+                           'batchNumber', 'receivedDate', 'manufactureDate', 'expiryDate', 'quantity', 'uom', 'packageSummary', 'notes',
+                           'updatedByUid', 'updatedByName', 'updatedAt'
+                         ]) &&
+                         isWorkspaceMember(workspaceId);
+
+        allow delete: if isSignedIn() && isValidId(workspaceId) && isValidId(batchId) && isWorkspaceMember(workspaceId);
+      }
+
+      // 2c. Immutable Workspace Stock Activity Log
+      match /activity/{activityId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(activityId) && isWorkspaceMember(workspaceId);
+        allow list: if isSignedIn() && isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(activityId) &&
+                         isValidStockActivity(incoming()) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().actorUid == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'workspaceId', 'itemId', 'itemName', 'action',
+                           'delta', 'resultingQty', 'actorUid', 'actorName', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'workspaceId', 'itemId', 'itemName', 'action',
+                           'delta', 'resultingQty', 'actorUid', 'actorName', 'createdAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isWorkspaceMember(workspaceId);
+
+        allow update, delete: if false;
+      }
+
+      // 2d. Immutable Physical Count History Audit Snapshots
+      match /countHistory/{historyId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(historyId) && isWorkspaceMember(workspaceId);
+        allow list: if isSignedIn() && isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(historyId) &&
+                         !isWorkspaceSessionLocked(workspaceId) &&
+                         isValidCountHistory(incoming()) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().countedByUid == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'workspaceId', 'itemId', 'sku', 'itemName', 'uom',
+                           'erpClosingBalance', 'physicalCountQty', 'variance', 'status',
+                           'warehouseBreakdown', 'locationBreakdown', 'batchBreakdown',
+                           'countedByUid', 'countedByName', 'notes', 'countedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'workspaceId', 'itemId', 'sku', 'itemName', 'uom',
+                           'erpClosingBalance', 'physicalCountQty', 'goodCountQty', 'damagedCountQty',
+                           'sessionId', 'sessionTitle',
+                           'variance', 'status', 'packageSummary',
+                           'warehouseBreakdown', 'locationBreakdown', 'batchBreakdown',
+                           'countedByUid', 'countedByName', 'notes', 'countedAt'
+                         ]) &&
+                         incoming().countedAt is timestamp && incoming().countedAt <= request.time &&
+                         isWorkspaceMember(workspaceId);
+
+        allow update, delete: if false;
+      }
+
+      // 2d-ii. Workspace Audit Count Sessions (Supervisor Start, Reset & Lock Controls)
+      match /countSessions/{sessionId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(sessionId) && isWorkspaceMember(workspaceId);
+        allow list: if isSignedIn() && isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(sessionId) &&
+                         isWorkspaceOwner(workspaceId) &&
+                         isValidCountSession(incoming()) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().startedByUid == request.auth.uid &&
+                         incoming().status == 'ACTIVE' &&
+                         incoming().keys().hasAll([
+                           'workspaceId', 'title', 'status',
+                           'scopeWarehouseId', 'scopeWarehouseName', 'scopeCategory',
+                           'totalTargetSkus', 'startedByUid', 'startedByName',
+                           'lockedByUid', 'lockedByName', 'startedAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'workspaceId', 'title', 'status',
+                           'scopeWarehouseId', 'scopeWarehouseName', 'scopeCategory', 'scopeAbcClass',
+                           'totalTargetSkus', 'startedByUid', 'startedByName',
+                           'lockedByUid', 'lockedByName', 'startedAt', 'lockedAt', 'updatedAt'
+                         ]) &&
+                         incoming().startedAt is timestamp && incoming().startedAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(sessionId) &&
+                         isWorkspaceOwner(workspaceId) &&
+                         isValidCountSession(incoming()) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().startedByUid == existing().startedByUid &&
+                         incoming().startedAt == existing().startedAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'lockedByUid', 'lockedByName', 'lockedAt', 'updatedAt'
+                         ]);
+
+        allow delete: if false;
+      }
+
+      // 2e. Real-Time Team Chat & Item Tagging Messages
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(messageId) && isWorkspaceMember(workspaceId);
+        allow list: if isSignedIn() && isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(messageId) &&
+                         isValidTeamMessage(incoming()) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().senderUid == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'workspaceId', 'senderUid', 'senderName',
+                           'text', 'tag', 'taggedItems', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'workspaceId', 'senderUid', 'senderName',
+                           'text', 'tag', 'taggedItems', 'createdAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isWorkspaceMember(workspaceId);
+
+        allow update, delete: if false;
+      }
+    }
+
+    // 3. Direct Invite Lookup (Get-Only by 6-char Join Code; List Forbidden)
+    match /workspaceInvites/{joinCode} {
+      allow get: if isSignedIn() && isValidJoinCode(joinCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidJoinCode(joinCode) &&
+                       isValidWorkspaceInvite(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().keys().hasAll(['workspaceId', 'workspaceName', 'ownerId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['workspaceId', 'workspaceName', 'ownerId', 'createdAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       (
+                         (exists(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)) &&
+                          get(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.ownerId == request.auth.uid) ||
+                         (existsAfter(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)) &&
+                          getAfter(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.ownerId == request.auth.uid)
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidJoinCode(joinCode) &&
+                       existing().ownerId == request.auth.uid &&
+                       isValidWorkspaceInvite(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName']);
+
+      allow delete: if isSignedIn() && isValidJoinCode(joinCode) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

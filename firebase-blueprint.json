@@ -1,0 +1,521 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user workspace preference profile scoped strictly to the authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in workspace activity logs."
+        },
+        "activeWorkspaceId": {
+          "type": "string",
+          "description": "Currently selected inventory workspace ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "activeWorkspaceId", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Collaborative team inventory workspace supporting real-time sync across phones.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Human-readable name of the team inventory workspace."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who created the workspace."
+        },
+        "joinCode": {
+          "type": "string",
+          "description": "6-character uppercase alphanumeric invite code."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (max 50) of member Firebase Auth UIDs."
+        },
+        "memberCount": {
+          "type": "integer",
+          "description": "Number of team members in the workspace."
+        },
+        "blindCountMode": {
+          "type": "boolean",
+          "description": "Supervisor toggle that hides ERP Closing Balance and Variance until physical counts are saved."
+        },
+        "activeSessionId": {
+          "type": "string",
+          "description": "ID of the active CountSession document."
+        },
+        "activeSessionTitle": {
+          "type": "string",
+          "description": "Human-readable title of the active stocktake session (e.g., Nov 2026 Full Stocktake)."
+        },
+        "activeSessionStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "LOCKED"],
+          "description": "Current stocktake session lock state; LOCKED prevents overwriting finalized physical counts."
+        },
+        "activeSessionScopeWarehouseId": {
+          "type": "string",
+          "description": "Optional warehouse ID scope for the active count session."
+        },
+        "activeSessionScopeWarehouseName": {
+          "type": "string",
+          "description": "Optional warehouse name scope for the active count session."
+        },
+        "activeSessionScopeCategory": {
+          "type": "string",
+          "description": "Optional category scope for the active count session."
+        },
+        "activeSessionScopeAbcClass": {
+          "type": "string",
+          "enum": ["", "A", "B", "C"],
+          "description": "Optional ABC cycle count priority class scope for the active count session."
+        },
+        "activeSessionStartedAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "Server timestamp when the active count session started."
+        },
+        "activeSessionLockedAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "Server timestamp when the active count session was finalized/locked."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["name", "ownerId", "joinCode", "memberUids", "memberCount", "createdAt", "updatedAt"]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Direct-lookup invite token keyed by 6-character joinCode to resolve workspaceId without listing workspaces.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "workspaceName": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "workspaceName", "ownerId", "createdAt"]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Physical warehouse, depot, or storage facility managed within a workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "code": { "type": "string", "description": "Short warehouse code (e.g., WH-01)." },
+        "name": { "type": "string", "description": "Warehouse display name." },
+        "location": { "type": "string", "description": "Facility address, building, or zone." },
+        "managerName": { "type": "string", "description": "Person responsible for the warehouse." },
+        "isDefault": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "code",
+        "name",
+        "location",
+        "managerName",
+        "isDefault",
+        "notes",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Tracked ERP inventory SKU with classification, packaging, warehouse assignment, and decimal stock planning quantity fields up to 3 decimal places (no pricing).",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "warehouseId": { "type": "string" },
+        "warehouseName": { "type": "string" },
+        "name": { "type": "string" },
+        "sku": { "type": "string" },
+        "category": { "type": "string" },
+        "subCategory": { "type": "string" },
+        "specifications": { "type": "string" },
+        "location": { "type": "string" },
+        "uom": { "type": "string", "description": "Unit of Measurement (e.g., pcs, boxes, kg, liters)." },
+        "qtyOfPkg": { "type": "number", "description": "Units per package / carton (supports up to 3 decimals)." },
+        "inStockQty": { "type": "number" },
+        "onHoldQty": { "type": "number" },
+        "orderedQty": { "type": "number" },
+        "committedQty": { "type": "number" },
+        "allocatedQty": { "type": "number" },
+        "backOrderQty": { "type": "number" },
+        "inTransitQty": { "type": "number" },
+        "damagedQty": { "type": "number" },
+        "blockedQty": { "type": "number" },
+        "safetyStockQty": { "type": "number" },
+        "leadTimeDays": { "type": "integer" },
+        "safetyStockDays": { "type": "integer" },
+        "notes": { "type": "string" },
+        "physicalCountQty": {
+          "type": ["number", "null"],
+          "description": "Physical warehouse count entered by staff up to 3 decimal places (null until counted)."
+        },
+        "goodCountQty": {
+          "type": ["number", "null"],
+          "description": "Good / usable physical stock quantity up to 3 decimal places (null until counted)."
+        },
+        "damagedCountQty": {
+          "type": ["number", "null"],
+          "description": "Damaged, expired, or quarantine physical stock quantity up to 3 decimal places (null until counted)."
+        },
+        "countSessionId": {
+          "type": "string",
+          "description": "Optional CountSession ID during which this physical count was recorded."
+        },
+        "countSessionTitle": {
+          "type": "string",
+          "description": "Optional CountSession title during which this physical count was recorded."
+        },
+        "abcClass": {
+          "type": "string",
+          "enum": ["A", "B", "C"],
+          "description": "ABC cycle count priority classification (A=Critical Weekly, B=Standard Monthly, C=Consumables Quarterly)."
+        },
+        "packageSummary": {
+          "type": "string",
+          "description": "Optional package multiplier breakdown summary (e.g., 2 Ctn × 300 = 600 pcs)."
+        },
+        "locationCounts": {
+          "type": "array",
+          "description": "Optional multi-location physical count breakdown (locationName, warehouseId, warehouseName, quantity, uom, packageSummary)."
+        },
+        "countedByUid": { "type": "string" },
+        "countedByName": { "type": "string" },
+        "lastCountedAt": { "type": ["string", "null"], "format": "date-time" },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "warehouseId",
+        "warehouseName",
+        "name",
+        "sku",
+        "category",
+        "subCategory",
+        "specifications",
+        "location",
+        "uom",
+        "qtyOfPkg",
+        "inStockQty",
+        "onHoldQty",
+        "orderedQty",
+        "committedQty",
+        "allocatedQty",
+        "backOrderQty",
+        "inTransitQty",
+        "damagedQty",
+        "blockedQty",
+        "safetyStockQty",
+        "leadTimeDays",
+        "safetyStockDays",
+        "notes",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StockActivity": {
+      "title": "StockActivity",
+      "description": "Immutable team audit trail entry for stock changes, warehouse updates, and member joins.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "itemId": { "type": "string" },
+        "itemName": { "type": "string" },
+        "action": {
+          "type": "string",
+          "enum": ["CREATED", "RESTOCKED", "DEDUCTED", "EDITED", "DELETED", "MEMBER_JOINED"]
+        },
+        "delta": { "type": "number" },
+        "resultingQty": { "type": "number" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "itemId",
+        "itemName",
+        "action",
+        "delta",
+        "resultingQty",
+        "actorUid",
+        "actorName",
+        "createdAt"
+      ]
+    },
+    "CountHistory": {
+      "title": "CountHistory",
+      "description": "Immutable physical inventory count audit snapshot recording Access closing balance, warehouse breakdown, lot/batch breakdown, decimal variance (+ extra / - short), and operator.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "itemId": { "type": "string" },
+        "sku": { "type": "string" },
+        "itemName": { "type": "string" },
+        "uom": { "type": "string" },
+        "erpClosingBalance": { "type": "number" },
+        "physicalCountQty": { "type": "number" },
+        "goodCountQty": {
+          "type": ["number", "null"],
+          "description": "Good / usable quantity recorded during the count."
+        },
+        "damagedCountQty": {
+          "type": ["number", "null"],
+          "description": "Damaged / expired / hold quantity recorded during the count."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Optional CountSession ID linked to this count snapshot."
+        },
+        "sessionTitle": {
+          "type": "string",
+          "description": "Optional CountSession title linked to this count snapshot."
+        },
+        "variance": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["MATCH", "SHORT", "EXTRA"]
+        },
+        "packageSummary": {
+          "type": "string",
+          "description": "Optional package breakdown summary (e.g., 2 Ctn × 300 = 600 pcs)."
+        },
+        "warehouseBreakdown": {
+          "type": "array",
+          "description": "List of warehouse count breakdowns (warehouseId, warehouseName, quantity, uom)."
+        },
+        "locationBreakdown": {
+          "type": "array",
+          "description": "List of physical storage location/zone count breakdowns (locationName, warehouseId, warehouseName, quantity, uom, packageSummary)."
+        },
+        "batchBreakdown": {
+          "type": "array",
+          "description": "List of lot/batch count breakdowns (batchNumber, receivedDate, manufactureDate, expiryDate, warehouseId, warehouseName, quantity, uom, expiryStatus, packageSummary)."
+        },
+        "countedByUid": { "type": "string" },
+        "countedByName": { "type": "string" },
+        "notes": { "type": "string" },
+        "countedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "itemId",
+        "sku",
+        "itemName",
+        "uom",
+        "erpClosingBalance",
+        "physicalCountQty",
+        "variance",
+        "status",
+        "warehouseBreakdown",
+        "locationBreakdown",
+        "batchBreakdown",
+        "countedByUid",
+        "countedByName",
+        "notes",
+        "countedAt"
+      ]
+    },
+    "StockBatch": {
+      "title": "StockBatch",
+      "description": "Separate batch/lot record per item tracking Batch No., Received Date, optional Manufacture Date, optional Expiry Date, warehouse assignment, decimal quantity, and container unit.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "itemId": { "type": "string" },
+        "itemName": { "type": "string" },
+        "sku": { "type": "string" },
+        "warehouseId": { "type": "string" },
+        "warehouseName": { "type": "string" },
+        "batchNumber": { "type": "string" },
+        "receivedDate": { "type": "string", "description": "YYYY-MM-DD date of receiving." },
+        "manufactureDate": { "type": "string", "description": "Optional YYYY-MM-DD manufacture date." },
+        "expiryDate": { "type": "string", "description": "Optional YYYY-MM-DD expiry date." },
+        "quantity": { "type": "number" },
+        "uom": { "type": "string", "description": "Batch packaging unit (kg, pcs, drum, bags, liters, etc.)." },
+        "packageSummary": { "type": "string", "description": "Optional package breakdown summary for this lot." },
+        "notes": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "itemId",
+        "itemName",
+        "sku",
+        "warehouseId",
+        "warehouseName",
+        "batchNumber",
+        "receivedDate",
+        "manufactureDate",
+        "expiryDate",
+        "quantity",
+        "uom",
+        "notes",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeamMessage": {
+      "title": "TeamMessage",
+      "description": "Real-time workspace chat note with priority tag and clickable tagged inventory SKUs.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "tag": {
+          "type": "string",
+          "enum": ["Note", "Shortage Alert", "Expiry Warning", "Urgent"]
+        },
+        "taggedItems": {
+          "type": "array",
+          "description": "Tagged SKU references (itemId, sku, itemName, uom, erpClosingBalance, physicalCountQty)."
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "senderUid",
+        "senderName",
+        "text",
+        "tag",
+        "taggedItems",
+        "createdAt"
+      ]
+    },
+    "CountSession": {
+      "title": "CountSession",
+      "description": "Audit stocktake session tracking start/reset scope, ACTIVE vs LOCKED status, and supervisor sign-off.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "title": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "LOCKED"]
+        },
+        "scopeWarehouseId": { "type": "string" },
+        "scopeWarehouseName": { "type": "string" },
+        "scopeCategory": { "type": "string" },
+        "scopeAbcClass": {
+          "type": "string",
+          "enum": ["", "A", "B", "C"]
+        },
+        "totalTargetSkus": { "type": "integer" },
+        "startedByUid": { "type": "string" },
+        "startedByName": { "type": "string" },
+        "lockedByUid": { "type": "string" },
+        "lockedByName": { "type": "string" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "lockedAt": { "type": ["string", "null"], "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "title",
+        "status",
+        "scopeWarehouseId",
+        "scopeWarehouseName",
+        "scopeCategory",
+        "totalTargetSkus",
+        "startedByUid",
+        "startedByName",
+        "lockedByUid",
+        "lockedByName",
+        "startedAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and active workspace selection."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Collaborative team inventory workspaces."
+    },
+    "/workspaceInvites/{joinCode}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Invite lookup documents keyed by 6-char join code."
+    },
+    "/workspaces/{workspaceId}/warehouses/{warehouseId}": {
+      "schema": { "$ref": "#/entities/Warehouse" },
+      "description": "Managed warehouses within a workspace."
+    },
+    "/workspaces/{workspaceId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Read-only ERP inventory master items synced externally from desktop MS Access (sync.py); mobile clients update only physicalCountQty fields and warehouse assignments."
+    },
+    "/workspaces/{workspaceId}/batches/{batchId}": {
+      "schema": { "$ref": "#/entities/StockBatch" },
+      "description": "Batch, lot, warehouse, manufacture date, and expiry date records per item."
+    },
+    "/workspaces/{workspaceId}/countHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/CountHistory" },
+      "description": "Immutable physical stock count audit snapshots for a workspace."
+    },
+    "/workspaces/{workspaceId}/countSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/CountSession" },
+      "description": "Audit stocktake sessions for a workspace with ACTIVE / LOCKED controls."
+    },
+    "/workspaces/{workspaceId}/activity/{activityId}": {
+      "schema": { "$ref": "#/entities/StockActivity" },
+      "description": "Immutable activity log entries for a workspace."
+    },
+    "/workspaces/{workspaceId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/TeamMessage" },
+      "description": "Real-time team chat messages with tagged inventory SKUs."
+    }
+  }
+}
