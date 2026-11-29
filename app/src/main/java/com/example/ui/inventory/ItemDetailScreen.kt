@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -63,9 +62,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,20 +80,14 @@ import com.example.data.model.InventoryItem
 import com.example.data.model.LocationCountBreakdown
 import com.example.data.model.MessageTagPriority
 import com.example.data.model.StockBatch
-import com.example.ui.theme.AmberShortage
-import com.example.ui.theme.AmberShortageSoft
-import com.example.ui.theme.CrimsonAlert
-import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.DisplayDensity
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSync
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDisplayDensity
-import com.example.ui.theme.SlateCobalt
-import com.example.ui.theme.SlateMist
+import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.tabularMono
 import com.example.util.ItemShareFormatter
-import com.example.util.QuantityAndSortUtils.formatQty
-import com.example.util.QuantityAndSortUtils.formatSignedQty
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
+import com.example.util.QuantityAndSortUtils.formatSignedDisplayQty
 import com.example.util.QuantityAndSortUtils.roundQty3
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -115,16 +112,19 @@ fun ItemDetailScreen(
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var showShareSheet by remember { mutableStateOf(false) }
+    var selectedHistoryRecord by remember { mutableStateOf<CountHistory?>(null) }
     val timestampFormatter = remember { SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault()) }
     val maskSystemBalance = blindCountMode && !item.isCounted
     val (varBg, varFg) = varianceColors(item.varianceStatus)
+    val semantic = LocalErpSemanticColors.current
     val isCompact = LocalDisplayDensity.current == DisplayDensity.COMPACT
-    val horizontalPad = if (isCompact) 10.dp else 14.dp
-    val cardPad = if (isCompact) 10.dp else 14.dp
-    val sectionGap = if (isCompact) 8.dp else 10.dp
+    val horizontalPad = 8.dp
+    val cardPad = 10.dp
+    val sectionGap = 8.dp
     val resolvedUom = item.uom.ifBlank { "pcs" }
 
     val warehouseTotals = remember(batches, item.warehouseName) {
@@ -142,41 +142,42 @@ fun ItemDetailScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-                navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("item_detail_back_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to Inventory Master",
-                        )
-                    }
-                },
-                title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            Column {
+                TopAppBar(
+                    expandedHeight = 52.dp,
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("item_detail_back_button"),
                         ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                                shape = RoundedCornerShape(5.dp),
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back to Inventory Master",
+                            )
+                        }
+                    },
+                    title = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                Text(
-                                    text = item.sku.ifBlank { "—" },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                                )
-                            }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                    shape = RoundedCornerShape(5.dp),
+                                ) {
+                                    Text(
+                                        text = item.sku.ifBlank { "—" },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp).tabularMono(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                    )
+                                }
                             AbcPriorityBadge(
                                 abcClass = item.resolvedAbcClass,
                                 compact = true,
@@ -231,6 +232,8 @@ fun ItemDetailScreen(
                     }
                 },
             )
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+            }
         },
         modifier = modifier,
     ) { innerPadding ->
@@ -245,15 +248,15 @@ fun ItemDetailScreen(
                     .widthIn(max = 840.dp)
                     .fillMaxSize()
                     .testTag("item_detail_screen"),
-                contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 4.dp, bottom = 32.dp),
+                contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(sectionGap),
             ) {
                 // 1. Compact Reconciliation Summary Card (Single-row 3-metric strip + Good/Damaged + Count CTA)
                 item(key = "reconciliation_summary", contentType = "summary_card") {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -277,13 +280,13 @@ fun ItemDetailScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 if (maskSystemBalance) {
                                     Surface(
-                                        color = SlateMist,
-                                        shape = RoundedCornerShape(6.dp),
+                                        color = semantic.infoBg,
+                                        shape = RoundedCornerShape(8.dp),
                                     ) {
                                         Text(
                                             text = "Blind · Pending",
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                            color = SlateCobalt,
+                                            color = semantic.infoFg,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
@@ -304,14 +307,14 @@ fun ItemDetailScreen(
                             ) {
                                 CompactMetricBox(
                                     label = "ERP Closing",
-                                    value = if (maskSystemBalance) "Hidden" else "${formatQty(item.inStockQty)} $resolvedUom",
+                                    value = if (maskSystemBalance) "Hidden" else "${formatDisplayQty(item.inStockQty)} $resolvedUom",
                                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                     contentColor = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f),
                                 )
                                 CompactMetricBox(
                                     label = "Physical Count",
-                                    value = item.physicalCountQty?.let { "${formatQty(it)} $resolvedUom" } ?: "Uncounted",
+                                    value = item.physicalCountQty?.let { "${formatDisplayQty(it)} $resolvedUom" } ?: "Uncounted",
                                     containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.weight(1f),
@@ -319,8 +322,8 @@ fun ItemDetailScreen(
                                 val varianceLabel = when {
                                     maskSystemBalance -> "Blind"
                                     item.varianceStatus == CountVarianceStatus.MATCH -> "Match (0)"
-                                    item.varianceStatus == CountVarianceStatus.SHORTAGE -> "Short ${formatSignedQty(item.countVariance)}"
-                                    item.varianceStatus == CountVarianceStatus.OVERAGE -> "Extra ${formatSignedQty(item.countVariance)}"
+                                    item.varianceStatus == CountVarianceStatus.SHORTAGE -> "Short ${formatSignedDisplayQty(item.countVariance)}"
+                                    item.varianceStatus == CountVarianceStatus.OVERAGE -> "Extra ${formatSignedDisplayQty(item.countVariance)}"
                                     else -> "Pending"
                                 }
                                 CompactMetricBox(
@@ -338,32 +341,30 @@ fun ItemDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Surface(
-                                        color = EmeraldSoft,
-                                        shape = RoundedCornerShape(7.dp),
+                                        color = semantic.matchBg,
+                                        shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Text(
-                                            text = "Good: ${formatQty(item.effectiveGoodCountQty ?: 0.0)} $resolvedUom",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                            fontFamily = JetBrainsMonoFontFamily,
+                                            text = "Good: ${formatDisplayQty(item.effectiveGoodCountQty ?: 0.0)} $resolvedUom",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).tabularMono(),
                                             fontWeight = FontWeight.Bold,
-                                            color = EmeraldSync,
+                                            color = semantic.matchFg,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                         )
                                     }
                                     Surface(
-                                        color = AmberShortageSoft,
-                                        shape = RoundedCornerShape(7.dp),
+                                        color = semantic.shortBg,
+                                        shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Text(
-                                            text = "Damaged: ${formatQty(item.effectiveDamagedCountQty ?: 0.0)} $resolvedUom",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                            fontFamily = JetBrainsMonoFontFamily,
+                                            text = "Damaged: ${formatDisplayQty(item.effectiveDamagedCountQty ?: 0.0)} $resolvedUom",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).tabularMono(),
                                             fontWeight = FontWeight.Bold,
-                                            color = AmberShortage,
+                                            color = semantic.shortFg,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -374,14 +375,13 @@ fun ItemDetailScreen(
 
                             if (item.packageSummary.isNotBlank()) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(7.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
                                         text = "Pkg: ${item.packageSummary}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp).tabularMono(),
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -439,8 +439,8 @@ fun ItemDetailScreen(
                 item(key = "master_identification", contentType = "specs_grid") {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -474,9 +474,9 @@ fun ItemDetailScreen(
                                 "Category" to item.category.ifBlank { "General" },
                                 "Sub-Category" to item.subCategory.ifBlank { "—" },
                                 "UOM" to resolvedUom,
-                                "Qty per Pkg" to "${formatQty(item.qtyOfPkg)} $resolvedUom (${formatQty(item.packageCount)} pkg)",
-                                "Safety Stock" to "${formatQty(item.safetyStockQty)} $resolvedUom (${item.safetyStockDays}d)",
+                                "Qty per Pkg" to "${formatDisplayQty(item.qtyOfPkg)} $resolvedUom (${formatDisplayQty(item.packageCount)} pkg)",
                                 "Warehouse" to primaryWarehouseLabel,
+                                "ABC Priority" to "Class ${item.resolvedAbcClass.code} · ${item.resolvedAbcClass.cadenceLabel}",
                             )
 
                             specPairs.chunked(2).forEach { pairRow ->
@@ -497,17 +497,19 @@ fun ItemDetailScreen(
                                 }
                             }
 
-                            if (item.specifications.isNotBlank() || item.notes.isNotBlank()) {
+                            if (item.specifications.isNotBlank() || item.notes.isNotBlank() || item.countNotes.isNotBlank()) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    CompactKeyValueCell(
-                                        label = "Specifications",
-                                        value = item.specifications.ifBlank { "—" },
-                                        maxLines = 2,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                    if (item.specifications.isNotBlank() || item.notes.isNotBlank()) {
+                                        CompactKeyValueCell(
+                                            label = "Specifications",
+                                            value = item.specifications.ifBlank { "—" },
+                                            maxLines = 2,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
                                     if (item.notes.isNotBlank()) {
                                         CompactKeyValueCell(
                                             label = "Sync Notes",
@@ -516,6 +518,14 @@ fun ItemDetailScreen(
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
+                                }
+                                if (item.countNotes.isNotBlank()) {
+                                    CompactKeyValueCell(
+                                        label = "Latest Count Notes",
+                                        value = item.countNotes,
+                                        maxLines = 2,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
                                 }
                             }
 
@@ -533,69 +543,6 @@ fun ItemDetailScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
-
-                            Text(
-                                text = "ERP PLANNING & HOLD QUANTITIES",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Bold,
-                            )
-
-                            val buckets = listOf(
-                                "Available" to if (maskSystemBalance) "Hidden (Blind)" else "${formatQty(item.availableQty)} $resolvedUom",
-                                "OnHoldQty" to formatQty(item.onHoldQty),
-                                "OrderedQty" to formatQty(item.orderedQty),
-                                "CommittedQty" to formatQty(item.committedQty),
-                                "AllocatedQty" to formatQty(item.allocatedQty),
-                                "BackOrderQty" to formatQty(item.backOrderQty),
-                                "InTransitQty" to formatQty(item.inTransitQty),
-                                "DamagedQty" to formatQty(item.damagedQty),
-                                "BlockedQty" to formatQty(item.blockedQty),
-                                "LeadTimeDays" to "${item.leadTimeDays} d",
-                            )
-                            buckets.chunked(2).forEach { rowItems ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    rowItems.forEach { (label, value) ->
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text(
-                                                    text = value,
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                                                    fontFamily = JetBrainsMonoFontFamily,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (rowItems.size == 1) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -604,8 +551,8 @@ fun ItemDetailScreen(
                 item(key = "warehouse_and_batch_breakdown", contentType = "sub_tables") {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -642,7 +589,7 @@ fun ItemDetailScreen(
                                     text = if (maskSystemBalance) {
                                         "Primary WH: ${item.warehouseName.ifBlank { "Unassigned" }} (Stock hidden in Blind Mode)."
                                     } else {
-                                        "Primary WH: ${item.warehouseName.ifBlank { "Unassigned" }} · Closing: ${formatQty(item.inStockQty)} $resolvedUom"
+                                        "Primary WH: ${item.warehouseName.ifBlank { "Unassigned" }} · Closing: ${formatDisplayQty(item.inStockQty)} $resolvedUom"
                                     },
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -650,7 +597,7 @@ fun ItemDetailScreen(
                             }
 
                             if (item.locationCounts.isNotEmpty()) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -687,7 +634,7 @@ fun ItemDetailScreen(
                                 )
                             }
 
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -773,7 +720,7 @@ fun ItemDetailScreen(
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
@@ -785,109 +732,25 @@ fun ItemDetailScreen(
                         }
                     }
                 } else {
-                    items(
-                        items = itemHistory.take(5),
-                        key = { it.id },
-                        contentType = { "history_row" },
-                    ) { snapshot ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = snapshot.countedAt?.toDate()?.let {
-                                            timestampFormatter.format(it)
-                                        } ?: "Just now",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    VarianceStatusPill(
-                                        status = snapshot.varianceStatus,
-                                        variance = snapshot.variance,
-                                        uom = snapshot.uom,
-                                    )
-                                }
-                                Text(
-                                    text = "Physical: ${formatQty(snapshot.physicalCountQty)} ${snapshot.uom} · ERP Closing: ${formatQty(snapshot.erpClosingBalance)} ${snapshot.uom}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (snapshot.hasGoodDamagedSplit) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Surface(color = EmeraldSoft, shape = RoundedCornerShape(5.dp)) {
-                                            Text(
-                                                text = "Good ${formatQty(snapshot.effectiveGoodCountQty)}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                color = EmeraldSync,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
-                                        }
-                                        Surface(color = AmberShortageSoft, shape = RoundedCornerShape(5.dp)) {
-                                            Text(
-                                                text = "Damaged ${formatQty(snapshot.effectiveDamagedCountQty)}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                color = AmberShortage,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                if (snapshot.packageSummary.isNotBlank()) {
-                                    Text(
-                                        text = "Pkg: ${snapshot.packageSummary}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                Text(
-                                    text = buildString {
-                                        append("By ${snapshot.countedByName.ifBlank { "Member" }}")
-                                        if (snapshot.warehouseBreakdown.isNotEmpty()) {
-                                            append(" · ${snapshot.warehouseBreakdown.size} WH")
-                                        }
-                                        if (snapshot.locationBreakdown.isNotEmpty()) {
-                                            append(" · ${snapshot.locationBreakdown.size} loc(s)")
-                                        }
-                                        if (snapshot.batchBreakdown.isNotEmpty()) {
-                                            append(" · ${snapshot.batchBreakdown.size} lot(s)")
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (snapshot.notes.isNotBlank()) {
-                                    Text(
-                                        text = snapshot.notes,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
+                    item(key = "recent_history_erp_table", contentType = "history_table") {
+                        val recentRows = remember(itemHistory) { itemHistory.take(10) }
+                        ItemRecentHistoryErpTable(
+                            records = recentRows,
+                            onSelectRecord = { selectedHistoryRecord = it },
+                        )
                     }
                 }
             }
         }
+    }
+
+    selectedHistoryRecord?.let { auditRecord ->
+        val tsText = auditRecord.countedAt?.toDate()?.let { timestampFormatter.format(it) } ?: "Just now"
+        CountAuditDetailPopup(
+            record = auditRecord,
+            timestampText = tsText,
+            onDismiss = { selectedHistoryRecord = null },
+        )
     }
 
     if (showShareSheet) {
@@ -965,6 +828,7 @@ fun ItemDetailScreen(
 
                 FilledTonalButton(
                     onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         showShareSheet = false
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -980,7 +844,7 @@ fun ItemDetailScreen(
                             }
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(44.dp)
@@ -1000,6 +864,7 @@ fun ItemDetailScreen(
 
                 Button(
                     onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onShareToTeamChat(item, teamChatText, suggestedTag) {
                             showShareSheet = false
                             scope.launch {
@@ -1008,7 +873,7 @@ fun ItemDetailScreen(
                         }
                     },
                     enabled = !isMutating,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(44.dp)
@@ -1045,23 +910,25 @@ private fun CompactMetricBox(
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(8.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 color = contentColor.copy(alpha = 0.8f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = value,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                fontFamily = JetBrainsMonoFontFamily,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 13.5.sp,
+                ).tabularMono(),
                 fontWeight = FontWeight.Bold,
                 color = contentColor,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -1073,7 +940,7 @@ private fun CompactKeyValueCell(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
-    maxLines: Int = 1,
+    maxLines: Int = 2,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1086,14 +953,14 @@ private fun CompactKeyValueCell(
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = value,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 13.5.sp),
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = maxLines,
@@ -1109,50 +976,51 @@ private fun CompactDetailBatchesTable(
     defaultUom: String,
 ) {
     val totalBatchSum = remember(batches) { roundQty3(batches.sumOf { it.quantity }) }
+    val semantic = LocalErpSemanticColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 5.dp),
         ) {
             Text(
                 text = "BATCH NO.",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1.25f),
+                modifier = Modifier.weight(1.15f),
             )
             Text(
                 text = "QTY",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
                 textAlign = TextAlign.End,
-                modifier = Modifier.weight(0.85f),
+                modifier = Modifier.weight(0.95f),
             )
             Text(
                 text = "EXPIRY / RECV.",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.End,
-                modifier = Modifier.weight(1.1f),
+                modifier = Modifier.weight(1.05f),
             )
         }
-        HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
         batches.forEachIndexed { idx, lot ->
             val (expBg, expFg) = when (lot.expiryStatus) {
-                BatchExpiryStatus.EXPIRED -> CrimsonSoft to CrimsonAlert
-                BatchExpiryStatus.EXPIRING_SOON -> AmberShortageSoft to AmberShortage
-                BatchExpiryStatus.VALID -> EmeraldSoft to EmeraldSync
-                BatchExpiryStatus.NO_EXPIRY -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+                BatchExpiryStatus.EXPIRED -> semantic.overageBg to semantic.overageFg
+                BatchExpiryStatus.EXPIRING_SOON -> semantic.shortBg to semantic.shortFg
+                BatchExpiryStatus.VALID -> semantic.matchBg to semantic.matchFg
+                BatchExpiryStatus.NO_EXPIRY -> semantic.pendingBg to semantic.pendingFg
             }
             val rowBg = if (idx % 2 == 0) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainerLow
             Row(
@@ -1163,19 +1031,21 @@ private fun CompactDetailBatchesTable(
                     .background(rowBg)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
-                Column(modifier = Modifier.weight(1.25f)) {
+                Column(modifier = Modifier.weight(1.15f)) {
                     Text(
                         text = lot.batchNumber,
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 10.sp,
+                            lineHeight = 12.5.sp,
+                        ).tabularMono(),
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (lot.warehouseName.isNotBlank()) {
                         Text(
                             text = lot.warehouseName,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1183,28 +1053,26 @@ private fun CompactDetailBatchesTable(
                     }
                 }
                 Text(
-                    text = "${formatQty(lot.quantity)} ${lot.uom.ifBlank { defaultUom }}",
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                    fontFamily = JetBrainsMonoFontFamily,
+                    text = "${formatDisplayQty(lot.quantity)} ${lot.uom.ifBlank { defaultUom }}",
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp).tabularMono(),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
                     textAlign = TextAlign.End,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(0.85f),
+                    softWrap = false,
+                    modifier = Modifier.weight(0.95f),
                 )
                 Column(
                     horizontalAlignment = Alignment.End,
-                    modifier = Modifier.weight(1.1f),
+                    modifier = Modifier.weight(1.05f),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
                             text = lot.expiryDate.ifBlank { "No Exp" },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp).tabularMono(),
                             fontWeight = FontWeight.SemiBold,
                             color = expFg,
                             maxLines = 1,
@@ -1213,7 +1081,7 @@ private fun CompactDetailBatchesTable(
                             Surface(color = expBg, shape = RoundedCornerShape(4.dp)) {
                                 Text(
                                     text = if (lot.expiryStatus == BatchExpiryStatus.EXPIRED) "EXP" else "≤30d",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
                                     fontWeight = FontWeight.Bold,
                                     color = expFg,
                                     modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
@@ -1224,8 +1092,7 @@ private fun CompactDetailBatchesTable(
                     if (lot.receivedDate.isNotBlank()) {
                         Text(
                             text = "R:${lot.receivedDate}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp).tabularMono(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
@@ -1233,10 +1100,10 @@ private fun CompactDetailBatchesTable(
                 }
             }
             if (idx < batches.lastIndex) {
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
             }
         }
-        HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1247,16 +1114,17 @@ private fun CompactDetailBatchesTable(
         ) {
             Text(
                 text = "TOTAL BATCHES (${batches.size})",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             Text(
-                text = "${formatQty(totalBatchSum)} $defaultUom",
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                fontFamily = JetBrainsMonoFontFamily,
+                text = "${formatDisplayQty(totalBatchSum)} $defaultUom",
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp).tabularMono(),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -1267,93 +1135,166 @@ private fun CompactDetailLocationsTable(
     locations: List<LocationCountBreakdown>,
     defaultUom: String,
 ) {
-    Column(
+    val textMeasurer = rememberTextMeasurer()
+    val composeDensity = LocalDensity.current
+    val typography = MaterialTheme.typography
+
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-        ) {
-            Text(
-                text = "LOCATION / RACK",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+        val availableWidth = maxWidth.coerceAtLeast(240.dp)
+        val colMetrics = remember(locations, defaultUom, availableWidth, composeDensity) {
+            val hPad = 16.dp
+            val colGap = 6.dp
+            val headerStyle = typography.labelSmall.copy(
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1.3f),
             )
-            Text(
-                text = "DEPOT",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            val locStyle = typography.bodyMedium.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            val qtyStyle = typography.labelMedium.copy(
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+            ).tabularMono()
+
+            val locCandidate = longestVisualCandidate(
+                locations.asSequence().map { it.locationName.ifBlank { "—" } },
+                fallback = "C1",
             )
-            Text(
-                text = "QTY",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                textAlign = TextAlign.End,
-                modifier = Modifier.weight(0.8f),
+            val locWidth = measureFittedColumnDp(
+                textMeasurer = textMeasurer,
+                density = composeDensity,
+                headerText = "LOC",
+                headerStyle = headerStyle,
+                contentCandidate = locCandidate,
+                contentStyle = locStyle,
+                extraPadding = 6.dp,
+                minWidth = 36.dp,
+                maxWidth = 108.dp,
             )
+
+            val qtyCandidate = longestVisualCandidate(
+                locations.asSequence().map { loc ->
+                    "${formatDisplayQty(loc.quantity)} ${loc.uom.ifBlank { defaultUom }}"
+                },
+                fallback = "0 $defaultUom",
+            )
+            val qtyWidth = measureFittedColumnDp(
+                textMeasurer = textMeasurer,
+                density = composeDensity,
+                headerText = "QTY",
+                headerStyle = headerStyle,
+                contentCandidate = qtyCandidate,
+                contentStyle = qtyStyle,
+                extraPadding = 6.dp,
+                minWidth = 50.dp,
+                maxWidth = 140.dp,
+            )
+
+            val depotWidth = (availableWidth - hPad - locWidth - colGap - colGap - qtyWidth).coerceAtLeast(120.dp)
+            Triple(locWidth, depotWidth, qtyWidth)
         }
-        HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-        locations.forEachIndexed { idx, loc ->
-            val rowBg = if (idx % 2 == 0) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainerLow
+        val locColWidth = colMetrics.first
+        val depotColWidth = colMetrics.second
+        val qtyColWidth = colMetrics.third
+
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 36.dp)
-                    .background(rowBg)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
             ) {
-                Column(modifier = Modifier.weight(1.3f)) {
-                    Text(
-                        text = loc.locationName,
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (loc.packageSummary.isNotBlank()) {
-                        Text(
-                            text = loc.packageSummary,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            fontFamily = JetBrainsMonoFontFamily,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
                 Text(
-                    text = loc.warehouseName.ifBlank { "—" },
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    text = "LOC",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.width(locColWidth),
                 )
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "${formatQty(loc.quantity)} ${loc.uom.ifBlank { defaultUom }}",
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                    fontFamily = JetBrainsMonoFontFamily,
+                    text = "DEPOT / PKG",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(depotColWidth),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "QTY",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
                     textAlign = TextAlign.End,
-                    maxLines = 1,
-                    modifier = Modifier.weight(0.8f),
+                    modifier = Modifier.width(qtyColWidth),
                 )
             }
-            if (idx < locations.lastIndex) {
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+            locations.forEachIndexed { idx, loc ->
+                val rowBg = if (idx % 2 == 0) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainerLow
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .background(rowBg)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = loc.locationName.ifBlank { "—" },
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.width(locColWidth),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Column(
+                        modifier = Modifier.width(depotColWidth),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = loc.warehouseName.ifBlank { "—" },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (loc.packageSummary.isNotBlank()) {
+                            Text(
+                                text = loc.packageSummary,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 13.5.sp,
+                                ).tabularMono(),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${formatDisplayQty(loc.quantity)} ${loc.uom.ifBlank { defaultUom }}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp).tabularMono(),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.width(qtyColWidth),
+                    )
+                }
+                if (idx < locations.lastIndex) {
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+                }
             }
         }
     }

@@ -51,6 +51,18 @@
           "type": "array",
           "description": "Bounded list (max 50) of member Firebase Auth UIDs."
         },
+        "memberNames": {
+          "type": "object",
+          "description": "Map of Firebase Auth UID to member display name for workspace directory display."
+        },
+        "blockedMemberUids": {
+          "type": "array",
+          "description": "Non-owner member UIDs blocked by workspace Admin from accessing mobile workspace data."
+        },
+        "teamAllowedModules": {
+          "type": "array",
+          "description": "List of configurable modules non-owner team members are allowed to open."
+        },
         "memberCount": {
           "type": "integer",
           "description": "Number of team members in the workspace."
@@ -157,7 +169,7 @@
     },
     "InventoryItem": {
       "title": "InventoryItem",
-      "description": "Tracked ERP inventory SKU with classification, packaging, warehouse assignment, and decimal stock planning quantity fields up to 3 decimal places (no pricing).",
+      "description": "Tracked ERP inventory SKU with classification, packaging, warehouse assignment, and decimal stock-counting fields up to 3 decimal places (no pricing).",
       "type": "object",
       "properties": {
         "workspaceId": { "type": "string" },
@@ -172,18 +184,11 @@
         "uom": { "type": "string", "description": "Unit of Measurement (e.g., pcs, boxes, kg, liters)." },
         "qtyOfPkg": { "type": "number", "description": "Units per package / carton (supports up to 3 decimals)." },
         "inStockQty": { "type": "number" },
-        "onHoldQty": { "type": "number" },
-        "orderedQty": { "type": "number" },
-        "committedQty": { "type": "number" },
-        "allocatedQty": { "type": "number" },
-        "backOrderQty": { "type": "number" },
-        "inTransitQty": { "type": "number" },
-        "damagedQty": { "type": "number" },
-        "blockedQty": { "type": "number" },
-        "safetyStockQty": { "type": "number" },
-        "leadTimeDays": { "type": "integer" },
-        "safetyStockDays": { "type": "integer" },
         "notes": { "type": "string" },
+        "countNotes": {
+          "type": "string",
+          "description": "Latest physical count audit note entered on mobile (up to 300 chars)."
+        },
         "physicalCountQty": {
           "type": ["number", "null"],
           "description": "Physical warehouse count entered by staff up to 3 decimal places (null until counted)."
@@ -238,17 +243,6 @@
         "uom",
         "qtyOfPkg",
         "inStockQty",
-        "onHoldQty",
-        "orderedQty",
-        "committedQty",
-        "allocatedQty",
-        "backOrderQty",
-        "inTransitQty",
-        "damagedQty",
-        "blockedQty",
-        "safetyStockQty",
-        "leadTimeDays",
-        "safetyStockDays",
         "notes",
         "updatedByUid",
         "updatedByName",

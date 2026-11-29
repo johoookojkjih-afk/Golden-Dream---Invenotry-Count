@@ -19,10 +19,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -105,7 +105,8 @@ fun InventoryListScreen(
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     ) {
                         Column(
                             modifier = Modifier.padding(20.dp),
@@ -131,16 +132,17 @@ fun InventoryListScreen(
             is UiState.Success -> {
                 val model = uiState.data
                 val displayDensity = LocalDisplayDensity.current
-                val isCompact = displayDensity == DisplayDensity.COMPACT
-                val horizontalPad = if (isCompact) 10.dp else 14.dp
-                val sectionGap = if (isCompact) 8.dp else 10.dp
+                val horizontalPad = 8.dp
+                val sectionGap = 8.dp
                 val tableScrollState = rememberScrollState()
 
                 var localSearchQuery by remember { mutableStateOf(model.searchQuery) }
+                var previousModelSearchQuery by remember { mutableStateOf(model.searchQuery) }
                 LaunchedEffect(model.searchQuery) {
-                    if (localSearchQuery != model.searchQuery) {
-                        localSearchQuery = model.searchQuery
+                    if (model.searchQuery.isEmpty() && previousModelSearchQuery.isNotEmpty()) {
+                        localSearchQuery = ""
                     }
+                    previousModelSearchQuery = model.searchQuery
                 }
 
                 val sortedAllItems = model.items
@@ -151,17 +153,19 @@ fun InventoryListScreen(
                         .widthIn(max = 960.dp)
                         .fillMaxSize(),
                 ) {
-                    val tableMetrics = computeErpTableMetrics(
+                    val tableMetrics = rememberFittedErpTableMetrics(
+                        items = displayedItems,
                         availableWidth = (maxWidth - (horizontalPad * 2)).coerceAtLeast(240.dp),
                         density = displayDensity,
                         selectionMode = false,
                         showQuickCountAction = false,
                         visibleColumns = visibleColumns,
+                        blindCountMode = model.blindCountMode,
                     )
 
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 6.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.Top,
                     ) {
                         item(key = "metrics_strip", contentType = "summary_card") {
@@ -198,7 +202,10 @@ fun InventoryListScreen(
                                 quickStatusTestTagPrefix = "inventory_quick_status",
                                 onOpenFilterSheet = { showFilterSheet = true },
                                 onQuickStatusSelect = onQuickStatusSelect,
-                                onClearAllFilters = onClearFilters,
+                                onClearAllFilters = {
+                                    localSearchQuery = ""
+                                    onClearFilters()
+                                },
                                 showSelectButton = false,
                                 modifier = Modifier.padding(bottom = sectionGap),
                             )
@@ -344,20 +351,37 @@ private fun EmptyInventoryCard(
     onClearSearch: () -> Unit = {},
     onClearFilters: () -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-    ) {
-        Column(
-            modifier = Modifier.padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    if (hasAnyItems) {
+        ErpEmptyState(
+            icon = Icons.Rounded.SearchOff,
+            title = if (searchQuery.isNotBlank()) {
+                "No items match \"${searchQuery.trim()}\""
+            } else {
+                "No matching items"
+            },
+            subtitle = "Search by SKU code or item name, or reset active warehouse, category, or status filters.",
+            actionLabel = "Reset Filters",
+            onAction = onClearFilters,
+            secondaryActionLabel = if (searchQuery.isNotBlank()) "Clear Search" else null,
+            onSecondaryAction = if (searchQuery.isNotBlank()) onClearSearch else null,
+            actionTestTag = "empty_state_action_button",
+            secondaryActionTestTag = "empty_state_clear_search_button",
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    } else {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
         ) {
-            if (!hasAnyItems) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_empty_inventory),
                     contentDescription = "Empty inventory shelves illustration",
@@ -365,49 +389,20 @@ private fun EmptyInventoryCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(170.dp)
-                        .clip(RoundedCornerShape(16.dp)),
+                        .clip(RoundedCornerShape(12.dp)),
                 )
-            }
-            Text(
-                text = when {
-                    !hasAnyItems -> stringResource(R.string.empty_inventory_title)
-                    searchQuery.isNotBlank() -> "No items match \"${searchQuery.trim()}\""
-                    else -> "No matching items"
-                },
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = if (hasAnyItems) {
-                    "Search by SKU code or item name, or reset active warehouse, category, or status filters."
-                } else {
-                    stringResource(R.string.empty_inventory_subtitle)
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            if (hasAnyItems) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (searchQuery.isNotBlank()) {
-                        OutlinedButton(
-                            onClick = onClearSearch,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.testTag("empty_state_clear_search_button"),
-                        ) {
-                            Text("Clear Search")
-                        }
-                    }
-                    Button(
-                        onClick = onClearFilters,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.testTag("empty_state_action_button"),
-                    ) {
-                        Text("Reset Filters")
-                    }
-                }
+                Text(
+                    text = stringResource(R.string.empty_inventory_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = stringResource(R.string.empty_inventory_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
         }
     }

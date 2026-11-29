@@ -40,7 +40,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ActivityAction
 import com.example.data.model.StockActivity
-import com.example.util.QuantityAndSortUtils.formatQty
+import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.tabularMono
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -81,38 +83,24 @@ fun ActivityFeedScreen(
                 if (events.isEmpty()) {
                     Box(
                         modifier = Modifier
+                            .widthIn(max = 840.dp)
                             .fillMaxSize()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center,
+                            .padding(8.dp),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.History,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(48.dp),
-                            )
-                            Text(
-                                text = "No team activity yet",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "Warehouse updates, physical count changes, and teammate joins will stream here in real time.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        ErpEmptyState(
+                            icon = Icons.Rounded.History,
+                            title = "No team activity yet",
+                            subtitle = "Warehouse updates, physical count changes, and teammate joins will stream here in real time.",
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
                     }
                 } else {
                     LazyColumn(
                         modifier = Modifier
                             .widthIn(max = 840.dp)
                             .fillMaxSize(),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(
@@ -134,36 +122,37 @@ private fun ActivityEventRow(event: StockActivity) {
     val formatter = remember { SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()) }
     val timestamp = event.createdAt ?: Timestamp.now()
     val timeText = remember(timestamp.seconds) { formatter.format(timestamp.toDate()) }
+    val semantic = LocalErpSemanticColors.current
 
     val (icon, tint, containerColor, verb) = when (event.action) {
         ActivityAction.CREATED.value -> ActivityVisual(
             Icons.Rounded.AddCircleOutline,
-            MaterialTheme.colorScheme.tertiary,
-            MaterialTheme.colorScheme.tertiaryContainer,
+            semantic.matchFg,
+            semantic.matchBg,
             "Added item",
         )
         ActivityAction.RESTOCKED.value -> ActivityVisual(
             Icons.Rounded.ArrowUpward,
-            MaterialTheme.colorScheme.tertiary,
-            MaterialTheme.colorScheme.tertiaryContainer,
-            "Restocked +${formatQty(event.delta)}",
+            semantic.matchFg,
+            semantic.matchBg,
+            "Restocked +${formatDisplayQty(event.delta)}",
         )
         ActivityAction.DEDUCTED.value -> ActivityVisual(
             Icons.Rounded.ArrowDownward,
-            MaterialTheme.colorScheme.secondary,
-            MaterialTheme.colorScheme.secondaryContainer,
-            "Deducted ${formatQty(event.delta)}",
+            semantic.shortFg,
+            semantic.shortBg,
+            "Deducted ${formatDisplayQty(event.delta)}",
         )
         ActivityAction.DELETED.value -> ActivityVisual(
             Icons.Rounded.DeleteOutline,
-            MaterialTheme.colorScheme.error,
-            MaterialTheme.colorScheme.errorContainer,
+            semantic.overageFg,
+            semantic.overageBg,
             "Removed item",
         )
         ActivityAction.MEMBER_JOINED.value -> ActivityVisual(
             Icons.Rounded.GroupAdd,
-            MaterialTheme.colorScheme.primary,
-            MaterialTheme.colorScheme.primaryContainer,
+            semantic.infoFg,
+            semantic.infoBg,
             "Joined workspace",
         )
         else -> ActivityVisual(
@@ -176,8 +165,8 @@ private fun ActivityEventRow(event: StockActivity) {
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -239,15 +228,15 @@ private fun ActivityEventRow(event: StockActivity) {
 
             if (event.action != ActivityAction.MEMBER_JOINED.value && event.action != ActivityAction.DELETED.value) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(8.dp),
                 ) {
                     Text(
-                        text = "${formatQty(event.resultingQty)} left",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "${formatDisplayQty(event.resultingQty)} left",
+                        style = MaterialTheme.typography.labelMedium.tabularMono(),
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                     )
                 }
             }

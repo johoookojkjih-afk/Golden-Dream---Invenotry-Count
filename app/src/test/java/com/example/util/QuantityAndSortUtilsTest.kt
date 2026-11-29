@@ -35,6 +35,20 @@ class QuantityAndSortUtilsTest {
     }
 
     @Test
+    fun formatDisplayQty_and_formatSignedDisplayQty_groupThousandsAndKeepThreeDecimals() {
+        assertEquals("0", QuantityAndSortUtils.formatDisplayQty(0.0))
+        assertEquals("23,423,081", QuantityAndSortUtils.formatDisplayQty(23423081.0))
+        assertEquals("1,250.375", QuantityAndSortUtils.formatDisplayQty(1250.375))
+        assertEquals("45.55", QuantityAndSortUtils.formatDisplayQty(45.550))
+        assertEquals("0.001", QuantityAndSortUtils.formatDisplayQty(0.001))
+
+        assertEquals("—", QuantityAndSortUtils.formatSignedDisplayQty(null))
+        assertEquals("0", QuantityAndSortUtils.formatSignedDisplayQty(-0.0002))
+        assertEquals("+1,250.5", QuantityAndSortUtils.formatSignedDisplayQty(1250.5))
+        assertEquals("-10,500.375", QuantityAndSortUtils.formatSignedDisplayQty(-10500.375))
+    }
+
+    @Test
     fun sanitizeDecimalInput_and_parseDecimalOrNull_enforceThreeDecimalPrecision() {
         assertEquals("45.55", QuantityAndSortUtils.sanitizeDecimalInput("45.55"))
         assertEquals("12.375", QuantityAndSortUtils.sanitizeDecimalInput("12.375"))
@@ -144,5 +158,20 @@ class QuantityAndSortUtilsTest {
         )
         assertTrue(bounded160.length <= 160)
         assertTrue(bounded160.endsWith("=> Total ${QuantityAndSortUtils.formatQty(expectedSum)} kg"))
+    }
+
+    @Test
+    fun mergeFacilityLocations_preservesExact25LocationsAndDeduplicatesCaseInsensitively() {
+        assertEquals(25, QuantityAndSortUtils.PREDEFINED_FACILITY_LOCATIONS.size)
+        assertEquals("Dock", QuantityAndSortUtils.PREDEFINED_FACILITY_LOCATIONS.first())
+        assertEquals("Insect factory", QuantityAndSortUtils.PREDEFINED_FACILITY_LOCATIONS.last())
+
+        val merged = QuantityAndSortUtils.mergeFacilityLocations(
+            listOf("  dock ", "g-1", "Insect Factory", "", "Z-Bay", "Overflow-2", "Z-BAY"),
+        )
+
+        assertEquals(27, merged.size)
+        assertEquals(QuantityAndSortUtils.PREDEFINED_FACILITY_LOCATIONS, merged.take(25))
+        assertEquals(listOf("Overflow-2", "Z-Bay"), merged.drop(25))
     }
 }

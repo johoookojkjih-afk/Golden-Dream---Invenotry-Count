@@ -36,11 +36,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.model.CountHistory
 import com.example.ui.theme.DisplayDensity
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDisplayDensity
-import com.example.util.QuantityAndSortUtils.formatQty
+import com.example.ui.theme.tabularMono
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -57,7 +58,7 @@ fun DashboardScreen(
     onSelectCategoryInventory: (String) -> Unit = { onOpenInventory() },
     onOpenBatches: () -> Unit,
     onOpenBatchesWithFilter: (BatchFilter) -> Unit = { onOpenBatches() },
-    onExportCsv: () -> Unit,
+    onInspectItem: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val dateFormatter = remember { SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()) }
@@ -96,14 +97,14 @@ fun DashboardScreen(
                         .widthIn(max = 880.dp)
                         .fillMaxSize(),
                     contentPadding = PaddingValues(
-                        start = if (isCompact) 10.dp else 14.dp,
-                        end = if (isCompact) 10.dp else 14.dp,
-                        top = 6.dp,
+                        start = 8.dp,
+                        end = 8.dp,
+                        top = 8.dp,
                         bottom = 96.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // 1. Audit Completion Donut Ring Card
+                    // 1. Multi-Segment Donut Ring Card
                     item(key = "dash_physical_count", contentType = "donut_card") {
                         AuditCompletionDonutCard(
                             model = model,
@@ -114,7 +115,6 @@ fun DashboardScreen(
                                     onOpenStockCountFiltered(quickStatus)
                                 }
                             },
-                            onExportCsv = onExportCsv,
                         )
                     }
 
@@ -123,11 +123,11 @@ fun DashboardScreen(
                         val maskClosing = model.blindCountMode && model.uncountedSkus > 0
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             DashboardKpiCard(
                                 title = "ERP CLOSING",
-                                value = if (maskClosing) "Blind" else formatQty(model.totalInStockUnits),
+                                value = if (maskClosing) "Blind" else formatDisplayQty(model.totalInStockUnits),
                                 subtitle = if (maskClosing) {
                                     "${model.totalSkus} SKUs · Hidden until counted"
                                 } else {
@@ -141,7 +141,7 @@ fun DashboardScreen(
                             DashboardKpiCard(
                                 title = "AUDITS LOGGED",
                                 value = model.totalAuditsRecorded.toString(),
-                                subtitle = "Counted ${formatQty(model.totalCountedUnits)}u",
+                                subtitle = "Counted ${formatDisplayQty(model.totalCountedUnits)}",
                                 accent = MaterialTheme.colorScheme.tertiary,
                                 compact = isCompact,
                                 onClick = onOpenCountHistory,
@@ -150,7 +150,7 @@ fun DashboardScreen(
                             DashboardKpiCard(
                                 title = "EXPIRY WATCH",
                                 value = "${model.expiredBatchesCount + model.expiringSoonBatchesCount}",
-                                subtitle = "${model.outOfStockCount} out · ${model.lowStockCount} safety",
+                                subtitle = "${model.outOfStockCount} zero stock · ${model.expiredBatchesCount} expired",
                                 accent = if (model.expiredBatchesCount > 0 || model.outOfStockCount > 0) {
                                     MaterialTheme.colorScheme.error
                                 } else {
@@ -163,7 +163,21 @@ fun DashboardScreen(
                         }
                     }
 
-                    // 3. Warehouse Stock Distribution Bar Chart
+                    // 2b. Inventory Accuracy (%) Gauge, Breakdown Bar & Warehouse Progress Bars
+                    item(key = "dash_accuracy", contentType = "accuracy_card") {
+                        InventoryAccuracyCard(
+                            accuracy = model.inventoryAccuracy,
+                            onSelectWarehouse = { whId ->
+                                if (whId.isNotBlank()) {
+                                    onSelectWarehouseInventory(whId)
+                                } else {
+                                    onOpenWarehouses()
+                                }
+                            },
+                        )
+                    }
+
+                    // 3. Warehouse Stock Grouped Vertical Column Chart
                     item(key = "dash_warehouses", contentType = "bar_chart_card") {
                         WarehouseDistributionBarCard(
                             warehouses = model.warehouseSummaries,
@@ -178,7 +192,23 @@ fun DashboardScreen(
                         )
                     }
 
-                    // 4. Category Stock & Variance Breakdown
+                    // 4. 14-Day Smooth Area / Line Audit Trend Chart
+                    item(key = "dash_daily_trend", contentType = "trend_chart_card") {
+                        DailyAuditTrendChartCard(
+                            trendPoints = model.dailyAuditTrend,
+                            onOpenCountHistory = onOpenCountHistory,
+                        )
+                    }
+
+                    // 5. Horizontal Diverging Variance Tornado Chart
+                    item(key = "dash_variance_tornado", contentType = "tornado_chart_card") {
+                        DivergingVarianceTornadoCard(
+                            entries = model.topVarianceTornado,
+                            onInspectItem = onInspectItem,
+                        )
+                    }
+
+                    // 6. Category Stock & Variance Breakdown
                     item(key = "dash_categories", contentType = "bar_chart_card") {
                         CategoryBreakdownCard(
                             categories = model.categorySummaries,
@@ -203,15 +233,15 @@ fun DashboardScreen(
                     item(key = "dash_recent_history", contentType = "recent_history_card") {
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("dashboard_recent_history_card"),
                         ) {
                             Column(
-                                modifier = Modifier.padding(if (isCompact) 10.dp else 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp),
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -227,7 +257,7 @@ fun DashboardScreen(
                                             imageVector = Icons.Rounded.History,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp),
+                                            modifier = Modifier.size(18.dp),
                                         )
                                         Column {
                                             Text(
@@ -256,15 +286,26 @@ fun DashboardScreen(
                                 }
 
                                 if (model.recentAudits.isEmpty()) {
-                                    Text(
-                                        text = "No stock count snapshots logged yet. Save a count in Stock Count to create an immutable audit entry.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "No stock count snapshots logged yet. Save a count in Stock Count to create an immutable audit entry.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(10.dp),
+                                        )
+                                    }
                                 } else {
                                     model.recentAudits.forEachIndexed { idx, entry ->
                                         if (idx > 0) {
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                                            HorizontalDivider(
+                                                thickness = 0.5.dp,
+                                                color = MaterialTheme.colorScheme.outline,
+                                            )
                                         }
                                         RecentAuditRow(
                                             entry = entry,
@@ -295,30 +336,27 @@ private fun DashboardKpiCard(
     Surface(
         onClick = onClick,
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(
-                horizontal = if (compact) 9.dp else 12.dp,
-                vertical = if (compact) 9.dp else 12.dp,
-            ),
+            modifier = Modifier.padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(accent),
                 )
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -326,7 +364,10 @@ private fun DashboardKpiCard(
             }
             Text(
                 text = value,
-                style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = if (compact) 14.sp else 16.sp,
+                    lineHeight = if (compact) 18.sp else 20.sp,
+                ).tabularMono(),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -334,9 +375,12 @@ private fun DashboardKpiCard(
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 12.5.sp,
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -351,12 +395,12 @@ private fun RecentAuditRow(
 ) {
     Surface(
         onClick = onClick,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -368,24 +412,29 @@ private fun RecentAuditRow(
                     if (entry.sku.isNotBlank()) {
                         Text(
                             text = entry.sku,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp).tabularMono(),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
                     Text(
                         text = entry.itemName,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 11.5.sp,
+                            lineHeight = 14.sp,
+                        ),
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Text(
-                    text = "$timestampText · Closing ${formatQty(entry.erpClosingBalance)} / Counted ${formatQty(entry.physicalCountQty)} ${entry.uom} · ${entry.countedByName.ifBlank { "Operator" }}",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "$timestampText · Closing ${formatDisplayQty(entry.erpClosingBalance)} / Counted ${formatDisplayQty(entry.physicalCountQty)} ${entry.uom} · ${entry.countedByName.ifBlank { "Operator" }}",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 12.5.sp,
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

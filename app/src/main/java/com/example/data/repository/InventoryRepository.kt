@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.example.data.model.AbcPriorityClass
 import com.example.data.model.ActivityAction
@@ -240,7 +241,7 @@ class InventoryRepository(
         emitAll(
             db.collection("workspaces").document(workspaceId).collection("countHistory")
                 .orderBy("countedAt", Query.Direction.DESCENDING)
-                .limit(100)
+                .limit(80)
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
                     val history = snapshot.documents.mapNotNull { doc ->
@@ -265,7 +266,7 @@ class InventoryRepository(
         return try {
             db.collection("workspaces").document(workspaceId).collection("countHistory")
                 .orderBy("countedAt", Query.Direction.DESCENDING)
-                .limit(100)
+                .limit(80)
                 .get()
                 .await()
                 .documents
@@ -282,7 +283,7 @@ class InventoryRepository(
         emitAll(
             db.collection("workspaces").document(workspaceId).collection("messages")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(100)
+                .limit(80)
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
                     val messages = snapshot.documents.mapNotNull { doc ->
@@ -411,6 +412,9 @@ class InventoryRepository(
                 "ownerId" to uid,
                 "joinCode" to joinCode,
                 "memberUids" to listOf(uid),
+                "memberNames" to mapOf(uid to actorName),
+                "blockedMemberUids" to emptyList<String>(),
+                "teamAllowedModules" to Workspace.DEFAULT_TEAM_ALLOWED_MODULES,
                 "memberCount" to 1L,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
@@ -474,6 +478,9 @@ class InventoryRepository(
             ownerId = uid,
             joinCode = joinCode,
             memberUids = listOf(uid),
+            memberNames = mapOf(uid to actorName),
+            blockedMemberUids = emptyList(),
+            teamAllowedModules = Workspace.DEFAULT_TEAM_ALLOWED_MODULES,
             memberCount = 1L,
         )
     }
@@ -513,9 +520,23 @@ class InventoryRepository(
                     mapOf(
                         "memberUids" to FieldValue.arrayUnion(uid),
                         "memberCount" to FieldValue.increment(1L),
+                        "memberNames.$uid" to actorName,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 ).await()
+            } else {
+                val existingNames = existingCheck.get("memberNames") as? Map<*, *>
+                val existingName = existingNames?.get(uid) as? String
+                if (existingName != actorName) {
+                    runCatching {
+                        wsRef.update(
+                            mapOf(
+                                "memberNames.$uid" to actorName,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        ).await()
+                    }
+                }
             }
 
             val profileRef = db.collection("users").document(uid)
@@ -622,6 +643,200 @@ class InventoryRepository(
                 mapOf("workspaceName" to cleanName),
             )
             batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, wsRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncOwnMemberName(workspace: Workspace): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (uid !in workspace.memberUids) return Result.success(Unit)
+        val actorName = currentActorName()
+        if (workspace.memberNames[uid] == actorName) return Result.success(Unit)
+        val wsRef = db.collection("workspaces").document(workspace.id)
+        return try {
+            wsRef.update(
+                mapOf(
+                    "memberNames.$uid" to actorName,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to sync member display name", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setMemberBlocked(
+        workspace: Workspace,
+        targetUid: String,
+        blocked: Boolean,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (!workspace.isOwner(uid)) {
+            return Result.failure(IllegalAccessException("Only workspace Admin can manage member access."))
+        }
+        if (targetUid.isBlank() || targetUid == workspace.ownerId) {
+            return Result.failure(IllegalArgumentException("Cannot block workspace Admin."))
+        }
+        val wsRef = db.collection("workspaces").document(workspace.id)
+        return try {
+            wsRef.update(
+                mapOf(
+                    "blockedMemberUids" to if (blocked) {
+                        FieldValue.arrayUnion(targetUid)
+                    } else {
+                        FieldValue.arrayRemove(targetUid)
+                    },
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, wsRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setAllNonOwnerMembersBlocked(
+        workspace: Workspace,
+        blocked: Boolean,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (!workspace.isOwner(uid)) {
+            return Result.failure(IllegalAccessException("Only workspace Admin can manage team access."))
+        }
+        val wsRef = db.collection("workspaces").document(workspace.id)
+        val nextBlocked = if (blocked) workspace.nonOwnerMemberUids() else emptyList()
+        return try {
+            wsRef.update(
+                mapOf(
+                    "blockedMemberUids" to nextBlocked,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, wsRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeMemberFromWorkspace(
+        workspace: Workspace,
+        targetUid: String,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (!workspace.isOwner(uid)) {
+            return Result.failure(IllegalAccessException("Only workspace Admin can remove team members."))
+        }
+        if (targetUid.isBlank() || targetUid == workspace.ownerId) {
+            return Result.failure(IllegalArgumentException("Cannot remove workspace Admin."))
+        }
+        val wsRef = db.collection("workspaces").document(workspace.id)
+        return try {
+            val payload = mutableMapOf<String, Any>(
+                "memberUids" to FieldValue.arrayRemove(targetUid),
+                "blockedMemberUids" to FieldValue.arrayRemove(targetUid),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (targetUid in workspace.memberUids) {
+                payload["memberCount"] = FieldValue.increment(-1L)
+            }
+            if (workspace.memberNames.containsKey(targetUid)) {
+                payload["memberNames.$targetUid"] = FieldValue.delete()
+            }
+            wsRef.update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, wsRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTeamAllowedModules(
+        workspace: Workspace,
+        modules: List<String>,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (!workspace.isOwner(uid)) {
+            return Result.failure(IllegalAccessException("Only workspace Admin can update module permissions."))
+        }
+        val sanitized = modules
+            .distinct()
+            .filter { it in Workspace.CONFIGURABLE_TEAM_MODULES }
+        val wsRef = db.collection("workspaces").document(workspace.id)
+        return try {
+            wsRef.update(
+                mapOf(
+                    "teamAllowedModules" to sanitized,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, wsRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveWorkspace(workspace: Workspace): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (workspace.isOwner(uid)) {
+            return Result.failure(IllegalArgumentException("Workspace Admin cannot leave their own workspace."))
+        }
+        val wsRef = db.collection("workspaces").document(workspace.id)
+        return try {
+            val payload = mutableMapOf<String, Any>(
+                "memberUids" to FieldValue.arrayRemove(uid),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (uid in workspace.memberUids) {
+                payload["memberCount"] = FieldValue.increment(-1L)
+            }
+            if (workspace.memberNames.containsKey(uid)) {
+                payload["memberNames.$uid"] = FieldValue.delete()
+            }
+            wsRef.update(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1321,6 +1536,7 @@ class InventoryRepository(
                 "countSessionTitle" to if (safeCount != null) cleanSessionTitle else item.countSessionTitle.take(80),
                 "packageSummary" to resolvedPkgSummary,
                 "locationCounts" to locationMaps,
+                "countNotes" to if (safeCount != null) notes.trim().take(300) else "",
                 "countedByUid" to if (safeCount != null) uid else "",
                 "countedByName" to if (safeCount != null) actorName else "",
                 "lastCountedAt" to if (safeCount != null) FieldValue.serverTimestamp() else null,
@@ -1433,6 +1649,33 @@ class InventoryRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, msgRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTeamMessage(
+        workspaceId: String,
+        messageId: String,
+    ): Result<Unit> {
+        try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (workspaceId.isBlank() || messageId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid chat message reference."))
+        }
+        val msgRef = db.collection("workspaces")
+            .document(workspaceId)
+            .collection("messages")
+            .document(messageId)
+        return try {
+            msgRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, msgRef.path)
             Result.failure(e)
         }
     }
@@ -1988,17 +2231,7 @@ class InventoryRepository(
             uom = data["uom"]?.toString().orEmpty().ifBlank { "pcs" },
             qtyOfPkg = (data["qtyOfPkg"] as? Number)?.toDouble()?.let(::roundQty3)?.coerceAtLeast(0.001) ?: 1.0,
             inStockQty = (data["inStockQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            onHoldQty = (data["onHoldQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            orderedQty = (data["orderedQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            committedQty = (data["committedQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            allocatedQty = (data["allocatedQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            backOrderQty = (data["backOrderQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            inTransitQty = (data["inTransitQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            damagedQty = (data["damagedQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            blockedQty = (data["blockedQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            safetyStockQty = (data["safetyStockQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 5.0,
-            leadTimeDays = (data["leadTimeDays"] as? Number)?.toLong() ?: 0L,
-            safetyStockDays = (data["safetyStockDays"] as? Number)?.toLong() ?: 0L,
+            countNotes = data["countNotes"]?.toString().orEmpty(),
             notes = data["notes"]?.toString().orEmpty(),
             physicalCountQty = (data["physicalCountQty"] as? Number)?.toDouble()?.let(::roundQty3),
             goodCountQty = (data["goodCountQty"] as? Number)?.toDouble()?.let(::roundQty3),
@@ -2219,6 +2452,7 @@ class InventoryRepository(
     }
 
     companion object {
+        private const val TAG = "InventoryRepository"
         private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private val random = SecureRandom()
 

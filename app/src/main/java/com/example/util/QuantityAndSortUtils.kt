@@ -1,6 +1,9 @@
 package com.example.util
 
 import java.math.BigDecimal
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 import kotlin.math.abs
 
 object QuantityAndSortUtils {
@@ -48,6 +51,39 @@ object QuantityAndSortUtils {
             abs(rounded) < 0.0005 -> "0"
             rounded > 0.0 -> "+${formatQty(rounded)}"
             else -> "-${formatQty(-rounded)}"
+        }
+    }
+
+    /**
+     * Comma-formats read-only UI numbers with up to 3 decimals (e.g. 23,423,081 or 1,250.375)
+     * without affecting TextField drafts or CSV numeric fields.
+     */
+    fun formatDisplayQty(value: Double): String {
+        val rounded = roundQty3(value)
+        if (abs(rounded) < 0.0005) return "0"
+        return try {
+            val symbols = DecimalFormatSymbols(Locale.US)
+            val formatter = DecimalFormat("#,##0.###", symbols).apply {
+                isGroupingUsed = true
+                maximumFractionDigits = 3
+                minimumFractionDigits = 0
+            }
+            formatter.format(BigDecimal.valueOf(rounded).stripTrailingZeros())
+        } catch (_: Exception) {
+            formatQty(rounded)
+        }
+    }
+
+    /**
+     * Comma-formats nullable variance values with explicit + / - prefix for read-only UI badges.
+     */
+    fun formatSignedDisplayQty(value: Double?): String {
+        if (value == null) return "—"
+        val rounded = roundQty3(value)
+        return when {
+            abs(rounded) < 0.0005 -> "0"
+            rounded > 0.0 -> "+${formatDisplayQty(rounded)}"
+            else -> "-${formatDisplayQty(-rounded)}"
         }
     }
 
@@ -396,5 +432,57 @@ object QuantityAndSortUtils {
         val pkgLabel = pkgTypeLabel(pkgType, safeCount)
         val loosePart = if (safeLoose > 0.0) " + ${formatQty(safeLoose)}" else ""
         return "${formatQty(safeUnits)} × ${formatQty(safeCount)} $pkgLabel$loosePart = ${formatQty(safeTotal)} $unitLabel"
+    }
+
+    val PREDEFINED_FACILITY_LOCATIONS: List<String> = listOf(
+        "Dock",
+        "E-Block",
+        "A-Block",
+        "B-Block",
+        "G-4",
+        "G-5",
+        "G-1",
+        "G-2",
+        "G-3",
+        "G-6",
+        "G-7",
+        "G-8",
+        "G-9",
+        "D-1",
+        "D-2",
+        "D-3",
+        "D-4",
+        "C-4",
+        "C-3",
+        "C-2",
+        "C-1",
+        "F-Block",
+        "Supplier/Return",
+        "Chemical Store",
+        "Insect factory",
+    )
+
+    /**
+     * Returns the canonical 25 facility locations in facility order, followed by any
+     * non-blank custom/legacy locations not already present (case-insensitive).
+     */
+    fun mergeFacilityLocations(dynamicLocations: Iterable<String>): List<String> {
+        val seenLower = HashSet<String>(PREDEFINED_FACILITY_LOCATIONS.size + 8)
+        val result = ArrayList<String>(PREDEFINED_FACILITY_LOCATIONS.size + 8)
+        PREDEFINED_FACILITY_LOCATIONS.forEach { loc ->
+            if (seenLower.add(loc.lowercase(Locale.US))) {
+                result.add(loc)
+            }
+        }
+        dynamicLocations
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sortedWith(String.CASE_INSENSITIVE_ORDER)
+            .forEach { custom ->
+                if (seenLower.add(custom.lowercase(Locale.US))) {
+                    result.add(custom)
+                }
+            }
+        return result
     }
 }

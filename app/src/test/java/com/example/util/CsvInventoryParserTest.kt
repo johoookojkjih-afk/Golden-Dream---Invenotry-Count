@@ -29,17 +29,6 @@ class CsvInventoryParserTest {
         assertEquals("boxes", first.uom)
         assertEquals(20.0, first.qtyOfPkg, 0.0001)
         assertEquals(50.0, first.inStockQty, 0.0001)
-        assertEquals(2.0, first.onHoldQty, 0.0001)
-        assertEquals(30.0, first.orderedQty, 0.0001)
-        assertEquals(5.0, first.committedQty, 0.0001)
-        assertEquals(4.0, first.allocatedQty, 0.0001)
-        assertEquals(1.0, first.backOrderQty, 0.0001)
-        assertEquals(10.0, first.inTransitQty, 0.0001)
-        assertEquals(1.0, first.damagedQty, 0.0001)
-        assertEquals(0.0, first.blockedQty, 0.0001)
-        assertEquals(15.0, first.safetyStockQty, 0.0001)
-        assertEquals(7L, first.leadTimeDays)
-        assertEquals(3L, first.safetyStockDays)
         assertEquals("Double wall \"export\" carton", first.notes)
     }
 
@@ -62,16 +51,15 @@ class CsvInventoryParserTest {
     @Test
     fun parse_threeDecimalQuantities_preservesUpToThreeDecimals() {
         val csv = """
-            name,sku,uom,qtyOfPkg,InStockQty,SafetyStockQty
-            Resin A,AER00001,kg,25.5,45.55,12.375
+            name,sku,uom,qtyOfPkg,InStockQty
+            Resin A,AER00001,kg,25.375,45.55
         """.trimIndent()
 
         val result = CsvInventoryParser.parse(csv)
         assertEquals(1, result.items.size)
         val item = result.items[0]
-        assertEquals(25.5, item.qtyOfPkg, 0.0001)
+        assertEquals(25.375, item.qtyOfPkg, 0.0001)
         assertEquals(45.55, item.inStockQty, 0.0001)
-        assertEquals(12.375, item.safetyStockQty, 0.0001)
     }
 
     @Test

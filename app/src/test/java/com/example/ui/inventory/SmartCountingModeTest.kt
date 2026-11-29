@@ -26,10 +26,11 @@ class SmartCountingModeTest {
     }
 
     @Test
-    fun resolveSmartCountingMode_defaultsToNormalForUnbatchedWithoutLocations() {
+    fun resolveSmartCountingMode_defaultsToLocationWiseForUnbatchedWithoutLocations() {
         assertEquals(
-            SheetCountingMode.NORMAL,
+            SheetCountingMode.LOCATION_WISE,
             resolveSmartCountingMode(hasBatches = false, hasLocations = false),
         )
+        assertEquals(2, SheetCountingMode.entries.size)
     }
 }

@@ -36,28 +36,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AbcPriorityClass
 import com.example.data.model.BatchExpiryStatus
-import com.example.data.model.CountVarianceStatus
 import com.example.data.model.InventoryItem
 import com.example.data.model.StockBatch
-import com.example.ui.theme.AmberShortage
-import com.example.ui.theme.AmberShortageSoft
-import com.example.ui.theme.CrimsonAlert
-import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.DisplayDensity
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSync
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDisplayDensity
-import com.example.ui.theme.SlateCobalt
-import com.example.ui.theme.SlateMist
-import com.example.util.QuantityAndSortUtils.formatQty
+import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.tabularMono
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
 
 @Composable
 fun SyncStatusPill(
@@ -134,17 +129,18 @@ fun GlobalOfflineSyncBanner(
     status: SyncBannerStatus,
     modifier: Modifier = Modifier,
 ) {
+    val semantic = LocalErpSemanticColors.current
     val bgColor = when (status) {
-        is SyncBannerStatus.OfflineQueued -> CrimsonSoft
-        SyncBannerStatus.OfflineCached -> AmberShortageSoft
-        is SyncBannerStatus.Syncing -> SlateMist
-        SyncBannerStatus.Synced -> EmeraldSoft.copy(alpha = 0.72f)
+        is SyncBannerStatus.OfflineQueued -> semantic.overageBg
+        SyncBannerStatus.OfflineCached -> semantic.shortBg
+        is SyncBannerStatus.Syncing -> semantic.infoBg
+        SyncBannerStatus.Synced -> semantic.matchBg.copy(alpha = 0.78f)
     }
     val contentColor = when (status) {
-        is SyncBannerStatus.OfflineQueued -> CrimsonAlert
-        SyncBannerStatus.OfflineCached -> AmberShortage
-        is SyncBannerStatus.Syncing -> SlateCobalt
-        SyncBannerStatus.Synced -> EmeraldSync
+        is SyncBannerStatus.OfflineQueued -> semantic.overageFg
+        SyncBannerStatus.OfflineCached -> semantic.shortFg
+        is SyncBannerStatus.Syncing -> semantic.infoFg
+        SyncBannerStatus.Synced -> semantic.matchFg
     }
     val borderColor = contentColor.copy(alpha = 0.25f)
     val icon = when (status) {
@@ -204,10 +200,11 @@ fun AbcPriorityBadge(
     showFullLabel: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val semantic = LocalErpSemanticColors.current
     val (bg, fg) = when (abcClass) {
-        AbcPriorityClass.A -> CrimsonSoft to CrimsonAlert
-        AbcPriorityClass.B -> SlateMist to SlateCobalt
-        AbcPriorityClass.C -> EmeraldSoft to EmeraldSync
+        AbcPriorityClass.A -> semantic.overageBg to semantic.overageFg
+        AbcPriorityClass.B -> semantic.infoBg to semantic.infoFg
+        AbcPriorityClass.C -> semantic.matchBg to semantic.matchFg
     }
     val text = when {
         showFullLabel -> "Class ${abcClass.code} · ${abcClass.cadenceLabel}"
@@ -215,18 +212,17 @@ fun AbcPriorityBadge(
     }
     Surface(
         color = bg,
-        shape = RoundedCornerShape(if (compact) 4.dp else 6.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(0.5.dp, fg.copy(alpha = 0.35f)),
         modifier = modifier.testTag("abc_badge_${abcClass.code}"),
     ) {
         Text(
             text = text,
             style = if (compact) {
-                MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp)
+                MaterialTheme.typography.labelSmall.tabularMono().copy(fontSize = 9.sp, lineHeight = 11.sp)
             } else {
-                MaterialTheme.typography.labelSmall
+                MaterialTheme.typography.labelSmall.tabularMono()
             },
-            fontFamily = JetBrainsMonoFontFamily,
             fontWeight = FontWeight.Bold,
             color = fg,
             maxLines = 1,
@@ -249,30 +245,30 @@ fun MetricsSummaryStrip(
         horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
     ) {
         MetricMiniCard(
-            title = "IN STOCK",
-            value = formatQty(metrics.totalInStockQty),
+            title = "ERP CLOSING",
+            value = formatDisplayQty(metrics.totalInStockQty),
             subtitle = "${metrics.totalSkus} SKUs",
             accentColor = MaterialTheme.colorScheme.primary,
             isCompact = isCompact,
             modifier = Modifier.weight(1f),
         )
         MetricMiniCard(
-            title = "AVAILABLE",
-            value = formatQty(metrics.totalAvailableQty),
-            subtitle = "+${formatQty(metrics.incomingQty)} incoming",
+            title = "COUNTED",
+            value = "${metrics.countedSkus}/${metrics.totalSkus}",
+            subtitle = "${metrics.varianceSkus} variance",
             accentColor = MaterialTheme.colorScheme.tertiary,
             isCompact = isCompact,
             modifier = Modifier.weight(1f),
         )
         MetricMiniCard(
-            title = "ALERTS",
-            value = "${metrics.lowStockCount + metrics.outOfStockCount}",
+            title = "ZERO STOCK",
+            value = "${metrics.outOfStockCount}",
             subtitle = if (metrics.pendingSyncCount > 0) {
                 "${metrics.pendingSyncCount} syncing"
             } else {
-                "${metrics.outOfStockCount} out of stock"
+                "Empty ERP balance"
             },
-            accentColor = if (metrics.lowStockCount + metrics.outOfStockCount > 0) {
+            accentColor = if (metrics.outOfStockCount > 0) {
                 MaterialTheme.colorScheme.secondary
             } else {
                 MaterialTheme.colorScheme.tertiary
@@ -294,37 +290,37 @@ private fun MetricMiniCard(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(if (isCompact) 14.dp else 16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(
-                horizontal = if (isCompact) 10.dp else 12.dp,
-                vertical = if (isCompact) 8.dp else 12.dp,
-            ),
+            modifier = Modifier.padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(if (isCompact) 1.dp else 2.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(accentColor),
                 )
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
             }
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium.tabularMono().copy(
+                    fontSize = if (isCompact) 14.sp else 16.sp,
+                    lineHeight = if (isCompact) 18.sp else 20.sp,
+                ),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -332,9 +328,12 @@ private fun MetricMiniCard(
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 12.5.sp,
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -353,21 +352,17 @@ fun InventoryItemCard(
     onCountClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val stockBadgeColor = when {
-        item.isOutOfStock -> MaterialTheme.colorScheme.errorContainer
-        item.isLowStock -> MaterialTheme.colorScheme.secondaryContainer
-        else -> MaterialTheme.colorScheme.tertiaryContainer
+    val stockBadgeColor = if (item.isOutOfStock) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.tertiaryContainer
     }
-    val stockBadgeTextColor = when {
-        item.isOutOfStock -> MaterialTheme.colorScheme.error
-        item.isLowStock -> MaterialTheme.colorScheme.secondary
-        else -> MaterialTheme.colorScheme.tertiary
+    val stockBadgeTextColor = if (item.isOutOfStock) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.tertiary
     }
-    val stockLabel = when {
-        item.isOutOfStock -> "OUT"
-        item.isLowStock -> "SAFETY LOW"
-        else -> "IN STOCK"
-    }
+    val stockLabel = if (item.isOutOfStock) "OUT" else "IN STOCK"
 
     val cardColor = if (isSelected) {
         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
@@ -377,18 +372,16 @@ fun InventoryItemCard(
     val borderStroke = if (isSelected) {
         BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
     } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.26f))
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     }
-
-    val isCompact = LocalDisplayDensity.current == DisplayDensity.COMPACT
 
     Surface(
         color = cardColor,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(12.dp),
         border = borderStroke,
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(12.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -396,8 +389,8 @@ fun InventoryItemCard(
             .testTag("inventory_item_${item.id}"),
     ) {
         Column(
-            modifier = Modifier.padding(if (isCompact) 12.dp else 16.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -517,23 +510,26 @@ fun InventoryItemCard(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     ) {
                         Text(
                             text = "ERP CLOSING",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = formatQty(item.inStockQty),
-                            style = MaterialTheme.typography.titleLarge,
+                            text = formatDisplayQty(item.inStockQty),
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                            fontFamily = JetBrainsMonoFontFamily,
                             color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                         Text(
                             text = item.uom,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -556,18 +552,13 @@ fun InventoryItemCard(
                     )
                 }
                 ErpTagPill(
-                    text = "Qty/Pkg: ${formatQty(item.qtyOfPkg)} ${item.uom}",
+                    text = "Qty/Pkg: ${formatDisplayQty(item.qtyOfPkg)} ${item.uom}",
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                ErpTagPill(
-                    text = "Avail: ${formatQty(item.availableQty)}",
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
-                    contentColor = MaterialTheme.colorScheme.tertiary,
-                )
                 if (item.locationCounts.isNotEmpty()) {
                     val locsSummary = item.locationCounts.joinToString(", ") {
-                        "${it.locationName}:${formatQty(it.quantity)}"
+                        "${it.locationName}:${formatDisplayQty(it.quantity)}"
                     }
                     ErpTagPill(
                         text = "${item.locationCounts.size} loc ($locsSummary)",
@@ -596,39 +587,6 @@ fun InventoryItemCard(
                         contentColor = fg,
                     )
                 }
-                if (item.orderedQty > 0.0) {
-                    ErpTagPill(text = "Ordered: ${formatQty(item.orderedQty)}")
-                }
-                if (item.inTransitQty > 0.0) {
-                    ErpTagPill(text = "Transit: ${formatQty(item.inTransitQty)}")
-                }
-                if (item.committedQty > 0.0) {
-                    ErpTagPill(text = "Committed: ${formatQty(item.committedQty)}")
-                }
-                if (item.allocatedQty > 0.0) {
-                    ErpTagPill(text = "Allocated: ${formatQty(item.allocatedQty)}")
-                }
-                if (item.onHoldQty > 0.0) {
-                    ErpTagPill(
-                        text = "Hold: ${formatQty(item.onHoldQty)}",
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.secondary,
-                    )
-                }
-                if (item.backOrderQty > 0.0) {
-                    ErpTagPill(
-                        text = "BackOrd: ${formatQty(item.backOrderQty)}",
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.secondary,
-                    )
-                }
-                if (item.damagedQty > 0.0 || item.blockedQty > 0.0) {
-                    ErpTagPill(
-                        text = "Dmg/Blk: ${formatQty(item.damagedQty + item.blockedQty)}",
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.error,
-                    )
-                }
             }
 
             // Physical Count vs ERP Closing Balance strip
@@ -654,13 +612,13 @@ fun InventoryItemCard(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Closing: ${formatQty(item.inStockQty)} ${item.uom}",
+                                text = "Closing: ${formatDisplayQty(item.inStockQty)} ${item.uom}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "Count: ${item.physicalCountQty?.let { "${formatQty(it)} ${item.uom}" } ?: "Uncounted"}",
+                                text = "Count: ${item.physicalCountQty?.let { "${formatDisplayQty(it)} ${item.uom}" } ?: "Uncounted"}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (item.isCounted) varFg else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.Bold,
@@ -717,11 +675,6 @@ fun InventoryItemCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    text = "Safety: ${formatQty(item.safetyStockQty)} ${item.uom} · Lead: ${item.leadTimeDays}d",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
@@ -735,7 +688,7 @@ private fun ErpTagPill(
 ) {
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(7.dp),
+        shape = RoundedCornerShape(8.dp),
     ) {
         Text(
             text = text,
@@ -743,5 +696,91 @@ private fun ErpTagPill(
             color = contentColor,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
         )
+    }
+}
+
+@Composable
+fun ErpEmptyState(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    actionTestTag: String = "empty_state_action_button",
+    secondaryActionTestTag: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(10.dp)
+                        .size(28.dp),
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            if ((actionLabel != null && onAction != null) ||
+                (secondaryActionLabel != null && onSecondaryAction != null)
+            ) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (secondaryActionLabel != null && onSecondaryAction != null) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = onSecondaryAction,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = if (secondaryActionTestTag != null) {
+                                Modifier.testTag(secondaryActionTestTag)
+                            } else {
+                                Modifier
+                            },
+                        ) {
+                            Text(secondaryActionLabel)
+                        }
+                    }
+                    if (actionLabel != null && onAction != null) {
+                        androidx.compose.material3.Button(
+                            onClick = onAction,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag(actionTestTag),
+                        ) {
+                            Text(actionLabel)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

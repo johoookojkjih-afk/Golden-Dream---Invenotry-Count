@@ -63,6 +63,7 @@ import com.example.util.QuantityAndSortUtils.PACKAGE_TYPE_OPTIONS
 import com.example.util.QuantityAndSortUtils.PackageLineInput
 import com.example.util.QuantityAndSortUtils.calculateMultiLinePackageTotal
 import com.example.util.QuantityAndSortUtils.defaultPackageTypeForUom
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import com.example.util.QuantityAndSortUtils.formatMultiLinePackageBreakdownSummary
 import com.example.util.QuantityAndSortUtils.formatPackageFormulaBanner
 import com.example.util.QuantityAndSortUtils.formatPackageLineShort
@@ -461,7 +462,7 @@ fun PackageMultiplierCalculator(
                                         modifier = Modifier.testTag("${testTagPrefix}_line_subtotal_$idx"),
                                     ) {
                                         Text(
-                                            text = "= ${formatQty(lineTotal)} $displayUomTitle",
+                                            text = "= ${formatDisplayQty(lineTotal)} $displayUomTitle",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontWeight = FontWeight.Bold,
@@ -652,7 +653,7 @@ fun PackageMultiplierCalculator(
                                     color = EmeraldSync,
                                 )
                                 Text(
-                                    text = "${formatQty(grandTotal)} $displayUomTitle",
+                                    text = "${formatDisplayQty(grandTotal)} $displayUomTitle",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontWeight = FontWeight.Bold,

@@ -29,6 +29,12 @@ val JetBrainsMonoFontFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Bold),
 )
 
+fun TextStyle.tabularMono(): TextStyle = copy(
+    fontFamily = JetBrainsMonoFontFamily,
+    fontFeatureSettings = "tnum",
+)
+
+
 val StockSyncTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = SpaceGroteskFontFamily,

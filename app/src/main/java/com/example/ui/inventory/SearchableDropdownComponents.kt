@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.util.TableColumnPreferences
 
 data class DropdownOption<T>(
@@ -77,6 +78,7 @@ fun <T> SearchableDropdownField(
     leadingIcon: ImageVector? = null,
     enabled: Boolean = true,
     enableSearch: Boolean = options.size > 4,
+    compact: Boolean = false,
     searchPlaceholder: String = "Filter options…",
     emptyText: String = "No matching options",
 ) {
@@ -111,13 +113,28 @@ fun <T> SearchableDropdownField(
             readOnly = true,
             enabled = enabled,
             singleLine = true,
-            label = { Text(label) },
+            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = if (compact) 13.sp else 14.5.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            label = {
+                Text(
+                    text = label,
+                    style = if (compact) {
+                        MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp)
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             leadingIcon = leadingIcon?.let { icon ->
                 {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(if (compact) 16.dp else 18.dp),
                     )
                 }
             },
@@ -191,13 +208,14 @@ fun <T> SearchableDropdownField(
                             Column {
                                 Text(
                                     text = option.label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                     color = if (isSelected) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
                                     },
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (option.subtitle.isNotBlank()) {

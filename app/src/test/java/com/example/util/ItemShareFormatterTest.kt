@@ -76,7 +76,7 @@ class ItemShareFormatterTest {
     )
 
     @Test
-    fun buildExternalShareText_includesAllRequiredSections() {
+    fun buildExternalShareText_omitsCategoryCycleAndStockSummaryWhileKeepingDetails() {
         val report = ItemShareFormatter.buildExternalShareText(
             item = sampleItem,
             batches = sampleBatches,
@@ -87,16 +87,21 @@ class ItemShareFormatterTest {
 
         // Header
         assertTrue(report.contains("Aerosol Valve Assembly (AER00001)"))
-        assertTrue(report.contains("Valves / Actuators"))
         assertTrue(report.contains("UOM: pcs · Package Size: 300 pcs/pkg"))
 
-        // Stock Summary
-        assertTrue(report.contains("ERP Closing Balance: 1000 pcs"))
-        assertTrue(report.contains("Total Physical Count: 775 pcs"))
-        assertTrue(report.contains("Good Usable Qty: 750 pcs"))
-        assertTrue(report.contains("Damaged / Hold Qty: 25 pcs"))
-        assertTrue(report.contains("Variance: Short (-225 pcs)"))
-        assertTrue(report.contains("Package Breakdown:"))
+        // Omitted fields: Category, Sub-category, Count Cycle, and Stock Summary
+        assertFalse(report.contains("Category:"))
+        assertFalse(report.contains("Valves"))
+        assertFalse(report.contains("Actuators"))
+        assertFalse(report.contains("Class A"))
+        assertFalse(report.contains("Cycle Count"))
+        assertFalse(report.contains("STOCK SUMMARY"))
+        assertFalse(report.contains("ERP Closing Balance"))
+        assertFalse(report.contains("Total Physical Count"))
+        assertFalse(report.contains("Good Usable Qty"))
+        assertFalse(report.contains("Damaged / Hold Qty"))
+        assertFalse(report.contains("Variance:"))
+        assertFalse(report.contains("Package Breakdown:"))
 
         // Warehouse & Location Breakdown
         assertTrue(report.contains("Main Depot: 775 pcs"))
@@ -122,6 +127,7 @@ class ItemShareFormatterTest {
             physicalCountQty = null,
             goodCountQty = null,
             damagedCountQty = null,
+            locationCounts = emptyList(),
             countedByName = "",
         )
         val report = ItemShareFormatter.buildExternalShareText(
@@ -131,9 +137,9 @@ class ItemShareFormatterTest {
             blindCountMode = true,
             countedAtFormatted = "—",
         )
-        assertTrue(report.contains("ERP Closing Balance: Hidden (Blind Mode)"))
-        assertTrue(report.contains("Variance: Hidden (Blind Mode)"))
+        assertTrue(report.contains("Primary Warehouse — Main Depot: Hidden (Blind Mode)"))
         assertFalse(report.contains("1000 pcs"))
+        assertFalse(report.contains("STOCK SUMMARY"))
     }
 
     @Test

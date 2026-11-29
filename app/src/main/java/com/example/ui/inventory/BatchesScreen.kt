@@ -65,13 +65,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,14 +81,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.InventoryItem
 import com.example.data.model.StockBatch
 import com.example.data.model.Warehouse
-import com.example.ui.theme.CrimsonAlert
-import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.DisplayDensity
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSync
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDisplayDensity
+import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.tabularMono
 import com.example.util.BatchTableColumn
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import com.example.util.QuantityAndSortUtils.formatQty
 import com.example.util.QuantityAndSortUtils.isValidIsoDate
 import com.example.util.QuantityAndSortUtils.isoDateToUtcMillis
@@ -127,6 +127,7 @@ fun BatchesScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     var showAddDialog by remember { mutableStateOf(false) }
     var editingBatch by remember { mutableStateOf<StockBatch?>(null) }
     var deletingBatch by remember { mutableStateOf<StockBatch?>(null) }
@@ -166,10 +167,19 @@ fun BatchesScreen(
             is UiState.Success -> {
                 val model = uiState.data
                 val displayDensity = LocalDisplayDensity.current
-                val isCompact = displayDensity == DisplayDensity.COMPACT
-                val horizontalPad = if (isCompact) 10.dp else 14.dp
-                val sectionGap = if (isCompact) 8.dp else 10.dp
+                val semantic = LocalErpSemanticColors.current
+                val horizontalPad = 8.dp
+                val sectionGap = 8.dp
                 val tableScrollState = rememberScrollState()
+
+                var localSearchQuery by remember { mutableStateOf(model.searchQuery) }
+                var previousModelSearchQuery by remember { mutableStateOf(model.searchQuery) }
+                androidx.compose.runtime.LaunchedEffect(model.searchQuery) {
+                    if (model.searchQuery.isEmpty() && previousModelSearchQuery.isNotEmpty()) {
+                        localSearchQuery = ""
+                    }
+                    previousModelSearchQuery = model.searchQuery
+                }
 
                 val displayedBatches = model.tableBatches
 
@@ -182,7 +192,8 @@ fun BatchesScreen(
                         .widthIn(max = 960.dp)
                         .fillMaxSize(),
                 ) {
-                    val tableMetrics = computeBatchTableMetrics(
+                    val tableMetrics = rememberFittedBatchTableMetrics(
+                        batches = displayedBatches,
                         availableWidth = (maxWidth - (horizontalPad * 2)).coerceAtLeast(240.dp),
                         density = displayDensity,
                         showActions = true,
@@ -210,19 +221,19 @@ fun BatchesScreen(
                                 BatchStatTile(
                                     title = "≤30D",
                                     value = model.expiringSoonCount.toString(),
-                                    accent = MaterialTheme.colorScheme.secondary,
+                                    accent = semantic.shortFg,
                                     modifier = Modifier.weight(1f),
                                 )
                                 BatchStatTile(
                                     title = "EXPIRED",
                                     value = model.expiredCount.toString(),
-                                    accent = MaterialTheme.colorScheme.error,
+                                    accent = semantic.overageFg,
                                     modifier = Modifier.weight(1f),
                                 )
                                 BatchStatTile(
                                     title = "NO EXP",
                                     value = model.noExpiryCount.toString(),
-                                    accent = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    accent = semantic.pendingFg,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -246,10 +257,11 @@ fun BatchesScreen(
                             item(key = "empty_batches", contentType = "empty_state") {
                                 EmptyBatchesCard(
                                     hasAnyBatches = false,
-                                    searchQuery = model.searchQuery,
+                                    searchQuery = localSearchQuery,
                                     canAddBatch = model.items.isNotEmpty(),
                                     onAddBatch = { showAddDialog = true },
                                     onClearFilters = {
+                                        localSearchQuery = ""
                                         onSearchChange("")
                                         onFilterSelect(BatchFilter.ALL)
                                     },
@@ -260,8 +272,11 @@ fun BatchesScreen(
                                 BatchesErpTableHeader(
                                     metrics = tableMetrics,
                                     horizontalScrollState = tableScrollState,
-                                    searchQuery = model.searchQuery,
-                                    onSearchChange = onSearchChange,
+                                    searchQuery = localSearchQuery,
+                                    onSearchChange = { query ->
+                                        localSearchQuery = query
+                                        onSearchChange(query)
+                                    },
                                     filteredCount = displayedBatches.size,
                                     totalCount = model.allBatches.size,
                                     showColumnHeaders = displayedBatches.isNotEmpty(),
@@ -273,10 +288,11 @@ fun BatchesScreen(
                                 item(key = "empty_filtered_batches", contentType = "empty_state") {
                                     EmptyBatchesCard(
                                         hasAnyBatches = true,
-                                        searchQuery = model.searchQuery,
+                                        searchQuery = localSearchQuery,
                                         canAddBatch = model.items.isNotEmpty(),
                                         onAddBatch = { showAddDialog = true },
                                         onClearFilters = {
+                                            localSearchQuery = ""
                                             onSearchChange("")
                                             onFilterSelect(BatchFilter.ALL)
                                         },
@@ -288,14 +304,16 @@ fun BatchesScreen(
                                     key = { _, batch -> batch.id },
                                     contentType = { _, _ -> "batch_row" },
                                 ) { index, batch ->
+                                    val onEditRow = remember(batch) { { editingBatch = batch } }
+                                    val onDeleteRow = remember(batch) { { deletingBatch = batch } }
                                     BatchesErpTableRow(
                                         batch = batch,
                                         rowIndex = index,
                                         isLastRow = index == displayedBatches.lastIndex,
                                         metrics = tableMetrics,
                                         horizontalScrollState = tableScrollState,
-                                        onEdit = { editingBatch = batch },
-                                        onDelete = { deletingBatch = batch },
+                                        onEdit = onEditRow,
+                                        onDelete = onDeleteRow,
                                     )
                                 }
                             }
@@ -380,11 +398,12 @@ fun BatchesScreen(
                 val dateNote = target.expiryDate.takeIf { it.isNotBlank() }?.let { "exp $it" }
                     ?: target.receivedDate.takeIf { it.isNotBlank() }?.let { "rcvd $it" }
                     ?: "no expiry"
-                Text("Removes lot ${target.batchNumber} (${formatQty(target.quantity)} ${target.uom}, $dateNote) from ${target.itemName}.")
+                Text("Removes lot ${target.batchNumber} (${formatDisplayQty(target.quantity)} ${target.uom}, $dateNote) from ${target.itemName}.")
             },
             confirmButton = {
                 Button(
                     onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onDeleteBatch(target)
                         deletingBatch = null
                     },
@@ -410,59 +429,26 @@ private fun EmptyBatchesCard(
     onAddBatch: () -> Unit,
     onClearFilters: () -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 12.dp),
-    ) {
-        Column(
-            modifier = Modifier.padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Science,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(44.dp),
-            )
-            Text(
-                text = when {
-                    !hasAnyBatches -> "No batch or expiry records yet"
-                    searchQuery.isNotBlank() -> "No batches match \"${searchQuery.trim()}\""
-                    else -> "No batches match this expiry filter"
-                },
-                style = MaterialTheme.typography.titleMedium,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = "Track separate chemical/packaging batches by Batch No., Manufacture Date, Expiry Date, and unit quantities (kg, drum, bags, pcs).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            if (hasAnyBatches) {
-                OutlinedButton(
-                    onClick = onClearFilters,
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("Reset Filter & Search")
-                }
-            } else if (canAddBatch) {
-                Button(
-                    onClick = onAddBatch,
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Add Batch Lot")
-                }
-            }
-        }
-    }
+    ErpEmptyState(
+        icon = Icons.Rounded.Science,
+        title = when {
+            !hasAnyBatches -> "No batch or expiry records yet"
+            searchQuery.isNotBlank() -> "No batches match \"${searchQuery.trim()}\""
+            else -> "No batches match this expiry filter"
+        },
+        subtitle = "Track separate chemical/packaging batches by Batch No., Manufacture Date, Expiry Date, and unit quantities (kg, drum, bags, pcs).",
+        actionLabel = when {
+            hasAnyBatches -> "Reset Filter & Search"
+            canAddBatch -> "Add Batch Lot"
+            else -> null
+        },
+        onAction = when {
+            hasAnyBatches -> onClearFilters
+            canAddBatch -> onAddBatch
+            else -> null
+        },
+        modifier = Modifier.padding(top = 8.dp),
+    )
 }
 
 @Composable
@@ -474,22 +460,25 @@ private fun BatchStatTile(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = modifier,
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(modifier = Modifier.padding(10.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp).tabularMono(),
                 fontWeight = FontWeight.Bold,
                 color = accent,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -583,6 +572,8 @@ fun BatchFormDialog(
         !isSaving
 
     val resolvedDisplayUom = uom.trim().ifBlank { selectedItem?.uom?.ifBlank { "pcs" } ?: "pcs" }
+    val haptics = LocalHapticFeedback.current
+    val semantic = LocalErpSemanticColors.current
 
     Dialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
@@ -590,11 +581,11 @@ fun BatchFormDialog(
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 16.dp)
+                .padding(horizontal = 8.dp, vertical = 16.dp)
                 .widthIn(max = 560.dp)
                 .heightIn(max = 700.dp)
                 .testTag("batch_form_dialog"),
@@ -699,7 +690,7 @@ fun BatchFormDialog(
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
 
                 // Scrollable Structured Form Body
                 Column(
@@ -707,8 +698,8 @@ fun BatchFormDialog(
                         .weight(1f, fill = false)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     // Row 1 (2 columns): Batch / Lot Number + Warehouse / Depot dropdown
                     Row(
@@ -878,13 +869,13 @@ fun BatchFormDialog(
                     // Row 3 (Package Multiplier): Compact + Add Line calculator + Batch Total badge + Qty / Unit
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(
                             width = 1.dp,
                             color = if (qtyValid) {
-                                EmeraldSync.copy(alpha = 0.4f)
+                                semantic.matchFg.copy(alpha = 0.4f)
                             } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                                MaterialTheme.colorScheme.outline
                             },
                         ),
                         modifier = Modifier.fillMaxWidth(),
@@ -909,26 +900,25 @@ fun BatchFormDialog(
                                 )
                                 Surface(
                                     color = if (qtyValid) {
-                                        EmeraldSoft
+                                        semantic.matchBg
                                     } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
+                                        semantic.pendingBg
                                     },
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier.testTag("batch_total_badge"),
                                 ) {
                                     Text(
                                         text = if (qtyValid) {
-                                            "Batch Total: ${formatQty(parsedQty!!)} $resolvedDisplayUom"
+                                            "Batch Total: ${formatDisplayQty(parsedQty!!)} $resolvedDisplayUom"
                                         } else {
                                             "Batch Total: 0 $resolvedDisplayUom"
                                         },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall.tabularMono(),
                                         fontWeight = FontWeight.Bold,
                                         color = if (qtyValid) {
-                                            EmeraldSync
+                                            semantic.matchFg
                                         } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                            semantic.pendingFg
                                         },
                                         maxLines = 1,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -1012,18 +1002,18 @@ fun BatchFormDialog(
                 }
 
                 // Sticky Cancel & Save Batch Footer
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
                         enabled = !isSaving,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -1034,6 +1024,7 @@ fun BatchFormDialog(
                     Button(
                         onClick = {
                             val item = selectedItem ?: return@Button
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             val matchedWh = warehouses.firstOrNull {
                                 it.name.equals(warehouseName.trim(), ignoreCase = true)
                             }
@@ -1052,7 +1043,7 @@ fun BatchFormDialog(
                             )
                         },
                         enabled = canSave,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1.35f)
                             .height(48.dp)

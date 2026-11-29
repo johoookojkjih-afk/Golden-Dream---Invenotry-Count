@@ -320,6 +320,7 @@ fun InventoryFilterBottomSheet(
                 options = locationOptions,
                 onSelect = { draftLocation = it },
                 fieldTestTag = "filter_sheet_location_dropdown",
+                searchPlaceholder = "Search Dock, Block, Rack…",
             )
 
             // ABC Cycle Count Priority selector
@@ -343,8 +344,7 @@ fun InventoryFilterBottomSheet(
             if (showStockHealth) {
                 val healthOptions = listOf(
                     StockFilter.ALL to "All Stock Levels",
-                    StockFilter.IN_STOCK to "In Stock (Healthy)",
-                    StockFilter.LOW_STOCK to "Safety Alert (Low)",
+                    StockFilter.IN_STOCK to "In Stock",
                     StockFilter.OUT_OF_STOCK to "Out of Stock",
                 )
                 FilterDropdownField(
@@ -414,6 +414,7 @@ private fun <T> FilterDropdownField(
     options: List<Pair<T, String>>,
     onSelect: (T) -> Unit,
     fieldTestTag: String,
+    searchPlaceholder: String = "Filter options…",
 ) {
     val selectedValue = remember(options, selectedLabel) {
         options.firstOrNull { it.second == selectedLabel }?.first
@@ -426,6 +427,8 @@ private fun <T> FilterDropdownField(
         onSelect = onSelect,
         fieldTestTag = fieldTestTag,
         enableSearch = options.size > 4,
+        compact = true,
+        searchPlaceholder = searchPlaceholder,
     )
 }
 

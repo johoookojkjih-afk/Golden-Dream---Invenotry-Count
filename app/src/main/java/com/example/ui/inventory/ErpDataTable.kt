@@ -55,9 +55,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,17 +68,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.CountVarianceStatus
 import com.example.data.model.InventoryItem
-import com.example.ui.theme.AmberShortage
-import com.example.ui.theme.AmberShortageSoft
-import com.example.ui.theme.CrimsonAlert
-import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.DisplayDensity
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSync
-import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.tabularMono
 import com.example.util.ErpItemColumn
-import com.example.util.QuantityAndSortUtils.formatQty
-import com.example.util.QuantityAndSortUtils.formatSignedQty
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
+import com.example.util.QuantityAndSortUtils.formatSignedDisplayQty
 import com.example.util.TableColumnPreferences
 
 @Immutable
@@ -105,16 +102,16 @@ fun computeErpTableMetrics(
 ): ErpTableColumnMetrics {
     val safeColumns = visibleColumns.ifEmpty { TableColumnPreferences.defaultErpColumns }
     val isCompact = density == DisplayDensity.COMPACT || availableWidth < 370.dp
-    val rowHeight = if (isCompact) 40.dp else 46.dp
-    val headerHeight = if (isCompact) 34.dp else 38.dp
-    val cellPad = if (isCompact) 3.dp else 6.dp
+    val rowHeight = if (isCompact) 44.dp else 48.dp
+    val headerHeight = if (isCompact) 32.dp else 36.dp
+    val cellPad = if (isCompact) 3.dp else 5.dp
     val checkboxWidth = if (selectionMode) 34.dp else 0.dp
-    val baseSkuWidth = if (ErpItemColumn.SKU in safeColumns) (if (isCompact) 80.dp else 102.dp) else 0.dp
-    val baseNameWidth = if (ErpItemColumn.ITEM_NAME in safeColumns) (if (isCompact) 90.dp else 136.dp) else 0.dp
-    val baseErpBalWidth = if (ErpItemColumn.ERP_BAL in safeColumns) (if (isCompact) 48.dp else 62.dp) else 0.dp
-    val baseCountWidth = if (ErpItemColumn.COUNT in safeColumns) (if (isCompact) 48.dp else 62.dp) else 0.dp
-    val baseDiffWidth = if (ErpItemColumn.DIFF_STATUS in safeColumns) (if (isCompact) 64.dp else 80.dp) else 0.dp
-    val actionWidth = if (showQuickCountAction) (if (isCompact) 44.dp else 48.dp) else 0.dp
+    val baseSkuWidth = if (ErpItemColumn.SKU in safeColumns) (if (isCompact) 78.dp else 94.dp) else 0.dp
+    val baseNameWidth = if (ErpItemColumn.ITEM_NAME in safeColumns) (if (isCompact) 118.dp else 156.dp) else 0.dp
+    val baseErpBalWidth = if (ErpItemColumn.ERP_BAL in safeColumns) (if (isCompact) 68.dp else 82.dp) else 0.dp
+    val baseCountWidth = if (ErpItemColumn.COUNT in safeColumns) (if (isCompact) 68.dp else 82.dp) else 0.dp
+    val baseDiffWidth = if (ErpItemColumn.DIFF_STATUS in safeColumns) (if (isCompact) 76.dp else 90.dp) else 0.dp
+    val actionWidth = if (showQuickCountAction) (if (isCompact) 40.dp else 46.dp) else 0.dp
 
     val baseMinWidth = (cellPad * 2) +
         checkboxWidth +
@@ -159,6 +156,196 @@ fun computeErpTableMetrics(
 }
 
 @Composable
+fun rememberFittedErpTableMetrics(
+    items: List<InventoryItem>,
+    availableWidth: Dp,
+    density: DisplayDensity,
+    selectionMode: Boolean,
+    showQuickCountAction: Boolean,
+    visibleColumns: Set<ErpItemColumn> = TableColumnPreferences.defaultErpColumns,
+    blindCountMode: Boolean = false,
+): ErpTableColumnMetrics {
+    val base = remember(availableWidth, density, selectionMode, showQuickCountAction, visibleColumns) {
+        computeErpTableMetrics(
+            availableWidth = availableWidth,
+            density = density,
+            selectionMode = selectionMode,
+            showQuickCountAction = showQuickCountAction,
+            visibleColumns = visibleColumns,
+        )
+    }
+    if (items.isEmpty()) return base
+
+    val textMeasurer = rememberTextMeasurer()
+    val composeDensity = LocalDensity.current
+    val typography = MaterialTheme.typography
+
+    return remember(items, base, blindCountMode, composeDensity) {
+        val safeCols = base.visibleColumns
+        val headerStyle = typography.labelSmall.copy(
+            fontSize = if (base.isCompact) 9.5.sp else 11.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        val skuStyle = typography.labelSmall.tabularMono().copy(
+            fontSize = if (base.isCompact) 9.sp else 10.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        val qtyStyle = typography.bodySmall.tabularMono().copy(
+            fontSize = if (base.isCompact) 9.5.sp else 10.5.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        val pillStyle = typography.labelSmall.tabularMono().copy(
+            fontSize = if (base.isCompact) 8.5.sp else 9.5.sp,
+            fontWeight = FontWeight.Bold,
+        )
+
+        val skuWidth = if (ErpItemColumn.SKU in safeCols) {
+            val skuCandidate = longestVisualCandidate(
+                items.asSequence().map { it.sku.ifBlank { "—" } },
+                fallback = "SKU000",
+            )
+            // Includes ABC badge (~18dp) + spacing + SKU pill padding
+            measureFittedColumnDp(
+                textMeasurer = textMeasurer,
+                density = composeDensity,
+                headerText = "SKU / CODE",
+                headerStyle = headerStyle,
+                contentCandidate = skuCandidate,
+                contentStyle = skuStyle,
+                extraPadding = 34.dp,
+                minWidth = if (base.isCompact) 66.dp else 76.dp,
+                maxWidth = 148.dp,
+            )
+        } else {
+            0.dp
+        }
+
+        val erpBalWidth = if (ErpItemColumn.ERP_BAL in safeCols) {
+            val erpCandidate = longestVisualCandidate(
+                items.asSequence().map { item ->
+                    if (blindCountMode && !item.isCounted) "Blind" else formatDisplayQty(item.inStockQty)
+                },
+                fallback = "0",
+            )
+            measureFittedColumnDp(
+                textMeasurer = textMeasurer,
+                density = composeDensity,
+                headerText = if (blindCountMode) "ERP (BLIND)" else "ERP BAL.",
+                headerStyle = headerStyle,
+                contentCandidate = erpCandidate,
+                contentStyle = qtyStyle,
+                extraPadding = base.cellHorizontalPad + 8.dp,
+                minWidth = if (base.isCompact) 48.dp else 56.dp,
+                maxWidth = 128.dp,
+            )
+        } else {
+            0.dp
+        }
+
+        val countWidth = if (ErpItemColumn.COUNT in safeCols) {
+            val countCandidate = longestVisualCandidate(
+                items.asSequence().map { item ->
+                    item.physicalCountQty?.let { formatDisplayQty(it) } ?: "—"
+                },
+                fallback = "—",
+            )
+            measureFittedColumnDp(
+                textMeasurer = textMeasurer,
+                density = composeDensity,
+                headerText = "COUNT",
+                headerStyle = headerStyle,
+                contentCandidate = countCandidate,
+                contentStyle = qtyStyle,
+                extraPadding = base.cellHorizontalPad + 8.dp,
+                minWidth = if (base.isCompact) 46.dp else 54.dp,
+                maxWidth = 128.dp,
+            )
+        } else {
+            0.dp
+        }
+
+        val diffWidth = if (ErpItemColumn.DIFF_STATUS in safeCols) {
+            val diffCandidate = longestVisualCandidate(
+                items.asSequence().map { item ->
+                    val mask = blindCountMode && !item.isCounted
+                    when {
+                        mask -> "Pending"
+                        item.varianceStatus == CountVarianceStatus.MATCH -> "0"
+                        item.varianceStatus == CountVarianceStatus.SHORTAGE ->
+                            "${formatSignedDisplayQty(item.countVariance)} Short"
+                        item.varianceStatus == CountVarianceStatus.OVERAGE ->
+                            "${formatSignedDisplayQty(item.countVariance)} Extra"
+                        else -> "Pending"
+                    }
+                },
+                fallback = "0",
+            )
+            measureFittedColumnDp(
+                textMeasurer = textMeasurer,
+                density = composeDensity,
+                headerText = "STATUS",
+                headerStyle = headerStyle,
+                contentCandidate = diffCandidate,
+                contentStyle = pillStyle,
+                extraPadding = 16.dp,
+                minWidth = if (base.isCompact) 48.dp else 56.dp,
+                maxWidth = 140.dp,
+            )
+        } else {
+            0.dp
+        }
+
+        val fixedWithoutName = (base.cellHorizontalPad * 2) +
+            base.checkboxWidth +
+            skuWidth +
+            erpBalWidth +
+            countWidth +
+            diffWidth +
+            base.actionWidth
+
+        var resolvedSkuWidth = skuWidth
+        var resolvedErpBalWidth = erpBalWidth
+        var resolvedCountWidth = countWidth
+        var resolvedDiffWidth = diffWidth
+
+        val nameWidth = if (ErpItemColumn.ITEM_NAME in safeCols) {
+            val minNameWidth = if (base.isCompact) 136.dp else 168.dp
+            (availableWidth - fixedWithoutName).coerceAtLeast(minNameWidth)
+        } else {
+            val extra = (availableWidth - fixedWithoutName).coerceAtLeast(0.dp)
+            when {
+                ErpItemColumn.SKU in safeCols -> resolvedSkuWidth += extra
+                ErpItemColumn.DIFF_STATUS in safeCols -> resolvedDiffWidth += extra
+                ErpItemColumn.COUNT in safeCols -> resolvedCountWidth += extra
+                ErpItemColumn.ERP_BAL in safeCols -> resolvedErpBalWidth += extra
+            }
+            0.dp
+        }
+
+        val resolvedTotal = maxOf(
+            availableWidth,
+            (base.cellHorizontalPad * 2) +
+                base.checkboxWidth +
+                resolvedSkuWidth +
+                nameWidth +
+                resolvedErpBalWidth +
+                resolvedCountWidth +
+                resolvedDiffWidth +
+                base.actionWidth,
+        )
+
+        base.copy(
+            skuWidth = resolvedSkuWidth,
+            nameWidth = nameWidth,
+            erpBalWidth = resolvedErpBalWidth,
+            countWidth = resolvedCountWidth,
+            diffWidth = resolvedDiffWidth,
+            totalTableWidth = resolvedTotal,
+        )
+    }
+}
+
+@Composable
 fun ErpDataTableHeader(
     metrics: ErpTableColumnMetrics,
     horizontalScrollState: ScrollState,
@@ -178,12 +365,12 @@ fun ErpDataTableHeader(
     modifier: Modifier = Modifier,
 ) {
     val headerShape = if (showColumnHeaders) {
-        RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+        RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
     } else {
-        RoundedCornerShape(14.dp)
+        RoundedCornerShape(12.dp)
     }
-    val headerBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val headerTextSize = if (metrics.isCompact) 10.sp else 11.sp
+    val headerBg = MaterialTheme.colorScheme.surfaceVariant
+    val headerTextSize = if (metrics.isCompact) 9.5.sp else 11.sp
     val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
 
@@ -194,7 +381,7 @@ fun ErpDataTableHeader(
             .fillMaxWidth()
             .border(
                 width = 1.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                color = MaterialTheme.colorScheme.outline,
                 shape = headerShape,
             )
             .testTag("erp_table_sticky_header"),
@@ -284,29 +471,29 @@ fun ErpDataTableHeader(
 
                         Spacer(modifier = Modifier.width(6.dp))
 
+                        val semantic = LocalErpSemanticColors.current
                         val isFiltering = searchQuery.isNotBlank()
                         val badgeText = if (isFiltering) "$filteredCount/$totalCount" else "$totalCount SKUs"
                         val badgeBg = when {
-                            isFiltering && filteredCount == 0 -> CrimsonSoft
+                            isFiltering && filteredCount == 0 -> semantic.overageBg
                             isFiltering -> MaterialTheme.colorScheme.primaryContainer
-                            else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                            else -> MaterialTheme.colorScheme.surfaceVariant
                         }
                         val badgeFg = when {
-                            isFiltering && filteredCount == 0 -> CrimsonAlert
+                            isFiltering && filteredCount == 0 -> semantic.overageFg
                             isFiltering -> MaterialTheme.colorScheme.onPrimaryContainer
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                         Surface(
                             color = badgeBg,
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.testTag("${searchTestTag}_count_badge"),
                         ) {
                             Text(
                                 text = badgeText,
-                                style = MaterialTheme.typography.labelSmall.copy(
+                                style = MaterialTheme.typography.labelSmall.tabularMono().copy(
                                     fontSize = if (metrics.isCompact) 10.sp else 11.sp,
                                 ),
-                                fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = badgeFg,
                                 maxLines = 1,
@@ -434,7 +621,7 @@ fun ErpDataTableHeader(
 
                     if (ErpItemColumn.DIFF_STATUS in metrics.visibleColumns) {
                         Text(
-                            text = "DIFF / STATUS",
+                            text = "STATUS",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = headerTextSize),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -457,15 +644,15 @@ fun ErpDataTableHeader(
                     }
                 }
                 HorizontalDivider(
-                    thickness = 1.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outline,
                 )
             }
         }
     }
 }
 
-private val ErpRowBottomShape = RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp)
+private val ErpRowBottomShape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -499,19 +686,20 @@ fun ErpDataTableRow(
         when {
             maskSystemBalance -> "Pending"
             item.varianceStatus == CountVarianceStatus.MATCH -> "0"
-            item.varianceStatus == CountVarianceStatus.SHORTAGE -> "${formatSignedQty(item.countVariance)} Short"
-            item.varianceStatus == CountVarianceStatus.OVERAGE -> "${formatSignedQty(item.countVariance)} Extra"
+            item.varianceStatus == CountVarianceStatus.SHORTAGE -> "${formatSignedDisplayQty(item.countVariance)} Short"
+            item.varianceStatus == CountVarianceStatus.OVERAGE -> "${formatSignedDisplayQty(item.countVariance)} Extra"
             else -> "Pending"
         }
     }
 
-    val skuFontSize = if (metrics.isCompact) 10.sp else 11.sp
-    val nameFontSize = if (metrics.isCompact) 12.sp else 12.5.sp
-    val subFontSize = if (metrics.isCompact) 9.5.sp else 10.sp
-    val qtyFontSize = if (metrics.isCompact) 11.sp else 12.sp
-    val pillFontSize = if (metrics.isCompact) 9.5.sp else 10.sp
+    val skuFontSize = if (metrics.isCompact) 9.sp else 10.sp
+    val nameFontSize = if (metrics.isCompact) 10.5.sp else 11.5.sp
+    val subFontSize = if (metrics.isCompact) 8.5.sp else 9.5.sp
+    val qtyFontSize = if (metrics.isCompact) 9.5.sp else 10.5.sp
+    val pillFontSize = if (metrics.isCompact) 8.5.sp else 9.5.sp
 
-    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val semantic = LocalErpSemanticColors.current
 
     Column(
         modifier = modifier
@@ -536,7 +724,7 @@ fun ErpDataTableRow(
                         strokeWidth = strokeWidth,
                     )
                 } else {
-                    val radius = 14.dp.toPx().coerceAtMost(size.height / 2f)
+                    val radius = 12.dp.toPx().coerceAtMost(size.height / 2f)
                     val bottomPath = Path().apply {
                         moveTo(half, 0f)
                         lineTo(half, size.height - radius)
@@ -584,8 +772,8 @@ fun ErpDataTableRow(
                 .fillMaxWidth()
                 .horizontalScroll(horizontalScrollState)
                 .width(metrics.totalTableWidth)
-                .height(metrics.rowHeight)
-                .padding(horizontal = metrics.cellHorizontalPad),
+                .heightIn(min = metrics.rowHeight)
+                .padding(horizontal = metrics.cellHorizontalPad, vertical = 5.dp),
         ) {
             if (selectionMode) {
                 Box(
@@ -632,11 +820,10 @@ fun ErpDataTableRow(
                         ) {
                             Text(
                                 text = item.sku.ifBlank { "—" },
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = if (metrics.isCompact) 9.5.sp else skuFontSize,
-                                    lineHeight = 13.sp,
+                                style = MaterialTheme.typography.labelSmall.tabularMono().copy(
+                                    fontSize = skuFontSize,
+                                    lineHeight = 12.sp,
                                 ),
-                                fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 maxLines = 1,
@@ -656,7 +843,7 @@ fun ErpDataTableRow(
                 }
             }
 
-            // 2. Item Name Column (1-line ellipsis + subtle UOM / Category sub-tag)
+            // 2. Item Name Column (auto-wraps cleanly with full UOM / Category / Warehouse info)
             if (ErpItemColumn.ITEM_NAME in metrics.visibleColumns) {
                 Column(
                     verticalArrangement = Arrangement.Center,
@@ -668,12 +855,10 @@ fun ErpDataTableRow(
                         text = item.name,
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontSize = nameFontSize,
-                            lineHeight = 14.sp,
+                            lineHeight = if (metrics.isCompact) 13.sp else 14.5.sp,
                         ),
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     val subTag = remember(item.id, item.uom, item.category, item.warehouseName) {
                         buildString {
@@ -695,8 +880,6 @@ fun ErpDataTableRow(
                             lineHeight = 12.sp,
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -704,20 +887,19 @@ fun ErpDataTableRow(
             // 3. ERP Bal. (right-aligned inStockQty, masked while uncounted in Blind Count Mode)
             if (ErpItemColumn.ERP_BAL in metrics.visibleColumns) {
                 Text(
-                    text = if (maskSystemBalance) "Blind" else formatQty(item.inStockQty),
-                    style = MaterialTheme.typography.bodySmall.copy(
+                    text = if (maskSystemBalance) "Blind" else formatDisplayQty(item.inStockQty),
+                    style = MaterialTheme.typography.bodySmall.tabularMono().copy(
                         fontSize = qtyFontSize,
-                        lineHeight = 14.sp,
+                        lineHeight = 13.sp,
                     ),
-                    fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = if (maskSystemBalance) FontWeight.Normal else FontWeight.SemiBold,
                     color = when {
                         maskSystemBalance -> MaterialTheme.colorScheme.onSurfaceVariant
-                        item.isOutOfStock -> CrimsonAlert
-                        item.isLowStock -> AmberShortage
+                        item.isOutOfStock -> semantic.overageFg
                         else -> MaterialTheme.colorScheme.onSurface
                     },
                     textAlign = TextAlign.End,
+                    softWrap = false,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
@@ -729,12 +911,11 @@ fun ErpDataTableRow(
             // 4. Count (right-aligned physicalCountQty, "—" when pending)
             if (ErpItemColumn.COUNT in metrics.visibleColumns) {
                 Text(
-                    text = item.physicalCountQty?.let { formatQty(it) } ?: "—",
-                    style = MaterialTheme.typography.bodySmall.copy(
+                    text = item.physicalCountQty?.let { formatDisplayQty(it) } ?: "—",
+                    style = MaterialTheme.typography.bodySmall.tabularMono().copy(
                         fontSize = qtyFontSize,
-                        lineHeight = 14.sp,
+                        lineHeight = 13.sp,
                     ),
-                    fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = if (item.isCounted) FontWeight.Bold else FontWeight.Normal,
                     color = if (item.isCounted) {
                         MaterialTheme.colorScheme.primary
@@ -742,6 +923,7 @@ fun ErpDataTableRow(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     textAlign = TextAlign.End,
+                    softWrap = false,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
@@ -758,19 +940,20 @@ fun ErpDataTableRow(
                 ) {
                     Surface(
                         color = diffBg,
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(8.dp),
                     ) {
                         Text(
                             text = diffText,
-                            style = MaterialTheme.typography.labelSmall.copy(
+                            style = MaterialTheme.typography.labelSmall.tabularMono().copy(
                                 fontSize = pillFontSize,
-                                lineHeight = 12.sp,
+                                lineHeight = 11.5.sp,
                             ),
                             fontWeight = FontWeight.Bold,
                             color = diffFg,
+                            softWrap = false,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
                         )
                     }
                 }
@@ -796,7 +979,7 @@ fun ErpDataTableRow(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.FactCheck,
                         contentDescription = "Count stock for ${item.sku}",
-                        tint = if (item.isCounted) EmeraldSync else MaterialTheme.colorScheme.primary,
+                        tint = if (item.isCounted) semantic.matchFg else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -805,7 +988,7 @@ fun ErpDataTableRow(
         if (!isLastRow) {
             HorizontalDivider(
                 thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f),
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
             )
         }
     }

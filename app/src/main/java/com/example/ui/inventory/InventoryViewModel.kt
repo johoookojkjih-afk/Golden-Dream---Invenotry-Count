@@ -20,9 +20,11 @@ import com.example.data.model.UserProfile
 import com.example.data.model.Warehouse
 import com.example.data.model.Workspace
 import com.example.data.repository.InventoryRepository
+import com.example.util.DailyAuditTrendPoint
 import com.example.util.DashboardAnalyticsUtils
 import com.example.util.DashboardCategorySummary
 import com.example.util.InventorySearchUtils.searchAndSort
+import com.example.util.VarianceTornadoEntry
 import com.example.util.NetworkMonitor
 import com.example.util.PhysicalCountCsvExporter
 import com.example.util.QuantityAndSortUtils.formatQty
@@ -33,6 +35,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -42,6 +45,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
@@ -65,7 +69,6 @@ sealed interface UiState<out T> {
 enum class StockFilter(val label: String) {
     ALL("All"),
     IN_STOCK("In Stock"),
-    LOW_STOCK("Safety Alert"),
     OUT_OF_STOCK("Out of Stock"),
     UNCOUNTED("Uncounted"),
     VARIANCE("Variance"),
@@ -143,7 +146,6 @@ data class DashboardWarehouseSummary(
 data class DashboardUiModel(
     val totalSkus: Int = 0,
     val totalInStockUnits: Double = 0.0,
-    val lowStockCount: Int = 0,
     val outOfStockCount: Int = 0,
     val countedSkus: Int = 0,
     val uncountedSkus: Int = 0,
@@ -152,8 +154,11 @@ data class DashboardUiModel(
     val overageSkus: Int = 0,
     val totalCountedUnits: Double = 0.0,
     val netCountVariance: Double = 0.0,
+    val inventoryAccuracy: com.example.util.InventoryAccuracySummary = com.example.util.InventoryAccuracySummary(),
     val warehouseSummaries: List<DashboardWarehouseSummary> = emptyList(),
     val categorySummaries: List<DashboardCategorySummary> = emptyList(),
+    val dailyAuditTrend: List<DailyAuditTrendPoint> = emptyList(),
+    val topVarianceTornado: List<VarianceTornadoEntry> = emptyList(),
     val totalAuditsRecorded: Int = 0,
     val recentAudits: List<CountHistory> = emptyList(),
     val validBatchesCount: Int = 0,
@@ -228,6 +233,7 @@ data class CountHistoryUiModel(
     val historyByItemId: Map<String, List<CountHistory>> = emptyMap(),
     val items: List<InventoryItem> = emptyList(),
     val warehouses: List<Warehouse> = emptyList(),
+    val warehouseNames: List<String> = emptyList(),
     val categories: List<String> = emptyList(),
     val staffNames: List<String> = emptyList(),
     val searchQuery: String = "",
@@ -268,9 +274,8 @@ sealed interface SyncBannerStatus {
 data class InventoryMetrics(
     val totalSkus: Int = 0,
     val totalInStockQty: Double = 0.0,
-    val totalAvailableQty: Double = 0.0,
-    val incomingQty: Double = 0.0,
-    val lowStockCount: Int = 0,
+    val countedSkus: Int = 0,
+    val varianceSkus: Int = 0,
     val outOfStockCount: Int = 0,
     val pendingSyncCount: Int = 0,
 )
@@ -340,7 +345,7 @@ data class BatchesUiModel(
     val noExpiryCount: Int = 0,
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class InventoryViewModel(
     private val repository: InventoryRepository,
     private val currentUserId: String,
@@ -349,6 +354,9 @@ class InventoryViewModel(
 
     private val _selectedWorkspaceId = MutableStateFlow<String?>(null)
     private val _globalTableSearchQuery = MutableStateFlow("")
+    private val debouncedGlobalSearchQuery = _globalTableSearchQuery
+        .debounce { query -> if (query.isEmpty()) 0L else 300L }
+        .distinctUntilChanged()
     private val _selectedWarehouseFilterId = MutableStateFlow<String?>(null)
     private val _selectedCategory = MutableStateFlow<String?>(null)
     private val _selectedSubCategory = MutableStateFlow<String?>(null)
@@ -357,6 +365,9 @@ class InventoryViewModel(
     private val _stockFilter = MutableStateFlow(StockFilter.ALL)
     private val _quickStatusFilter = MutableStateFlow(QuickCountStatusFilter.ALL)
     private val _batchSearchQuery = MutableStateFlow("")
+    private val debouncedBatchSearchQuery = _batchSearchQuery
+        .debounce { query -> if (query.isEmpty()) 0L else 300L }
+        .distinctUntilChanged()
     private val _batchFilter = MutableStateFlow(BatchFilter.ALL)
     private val _countWarehouseFilterId = MutableStateFlow<String?>(null)
     private val _countCategory = MutableStateFlow<String?>(null)
@@ -365,6 +376,9 @@ class InventoryViewModel(
     private val _countAbcClass = MutableStateFlow<AbcPriorityClass?>(null)
     private val _countQuickStatusFilter = MutableStateFlow(QuickCountStatusFilter.ALL)
     private val _historySearchQuery = MutableStateFlow("")
+    private val debouncedHistorySearchQuery = _historySearchQuery
+        .debounce { query -> if (query.isEmpty()) 0L else 300L }
+        .distinctUntilChanged()
     private val _historyVarianceFilter = MutableStateFlow(CountHistoryVarianceFilter.ALL)
     private val _historyDateFilter = MutableStateFlow(CountHistoryDateFilter.ALL)
     private val _historyCustomDate = MutableStateFlow("")
@@ -374,21 +388,29 @@ class InventoryViewModel(
     private val _historyItemId = MutableStateFlow<String?>(null)
     private val _historyListenerActive = MutableStateFlow(false)
     private val _chatListenerActive = MutableStateFlow(false)
+    private val _activityListenerActive = MutableStateFlow(false)
     private val _historyPendingSummary = MutableStateFlow(0 to false)
     private val _messagesPendingSummary = MutableStateFlow(0 to false)
     private val _cachedRecentHistory = MutableStateFlow<List<CountHistory>>(emptyList())
     private val _isMutating = MutableStateFlow(false)
     val isMutating: StateFlow<Boolean> = _isMutating.asStateFlow()
 
+    val currentUid: String
+        get() = currentUserId
+
     fun setLazyListenersActive(
         historyActive: Boolean,
         chatActive: Boolean,
+        activityActive: Boolean = false,
     ) {
         if (_historyListenerActive.value != historyActive) {
             _historyListenerActive.value = historyActive
         }
         if (_chatListenerActive.value != chatActive) {
             _chatListenerActive.value = chatActive
+        }
+        if (_activityListenerActive.value != activityActive) {
+            _activityListenerActive.value = activityActive
         }
     }
 
@@ -434,23 +456,41 @@ class InventoryViewModel(
         initialValue = null,
     )
 
-    private val workspaceIdFlow = activeWorkspace
-        .map { it?.id }
-        .filterNotNull()
+    private val accessibleWorkspaceIdFlow: StateFlow<String?> = activeWorkspace
+        .map { ws ->
+            if (ws != null && !ws.isMemberBlocked(currentUserId)) ws.id else null
+        }
         .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = null,
+        )
 
     private val rawWarehousesState: StateFlow<UiState<SyncSnapshot<List<Warehouse>>>> =
-        workspaceIdFlow
+        accessibleWorkspaceIdFlow
             .flatMapLatest { workspaceId ->
-                repository.observeWorkspaceWarehouses(workspaceId)
-                    .map<SyncSnapshot<List<Warehouse>>, UiState<SyncSnapshot<List<Warehouse>>>> {
-                        UiState.Success(it)
-                    }
-                    .catch { error ->
-                        val root = unwrapFirestoreOrThrow(error)
-                        Log.w(TAG, "Error observing warehouses", root)
-                        emit(UiState.Error(root.message ?: "Unable to load warehouses"))
-                    }
+                if (workspaceId == null) {
+                    flowOf(
+                        UiState.Success(
+                            SyncSnapshot(
+                                data = emptyList(),
+                                isFromCache = true,
+                                hasPendingWrites = false,
+                            )
+                        )
+                    )
+                } else {
+                    repository.observeWorkspaceWarehouses(workspaceId)
+                        .map<SyncSnapshot<List<Warehouse>>, UiState<SyncSnapshot<List<Warehouse>>>> {
+                            UiState.Success(it)
+                        }
+                        .catch { error ->
+                            val root = unwrapFirestoreOrThrow(error)
+                            Log.w(TAG, "Error observing warehouses", root)
+                            emit(UiState.Error(root.message ?: "Unable to load warehouses"))
+                        }
+                }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -459,17 +499,29 @@ class InventoryViewModel(
             )
 
     private val rawItemsState: StateFlow<UiState<SyncSnapshot<List<InventoryItem>>>> =
-        workspaceIdFlow
+        accessibleWorkspaceIdFlow
             .flatMapLatest { workspaceId ->
-                repository.observeWorkspaceItems(workspaceId)
-                    .map<SyncSnapshot<List<InventoryItem>>, UiState<SyncSnapshot<List<InventoryItem>>>> {
-                        UiState.Success(it)
-                    }
-                    .catch { error ->
-                        val root = unwrapFirestoreOrThrow(error)
-                        Log.w(TAG, "Error observing workspace items", root)
-                        emit(UiState.Error(root.message ?: "Unable to load inventory"))
-                    }
+                if (workspaceId == null) {
+                    flowOf(
+                        UiState.Success(
+                            SyncSnapshot(
+                                data = emptyList(),
+                                isFromCache = true,
+                                hasPendingWrites = false,
+                            )
+                        )
+                    )
+                } else {
+                    repository.observeWorkspaceItems(workspaceId)
+                        .map<SyncSnapshot<List<InventoryItem>>, UiState<SyncSnapshot<List<InventoryItem>>>> {
+                            UiState.Success(it)
+                        }
+                        .catch { error ->
+                            val root = unwrapFirestoreOrThrow(error)
+                            Log.w(TAG, "Error observing workspace items", root)
+                            emit(UiState.Error(root.message ?: "Unable to load inventory"))
+                        }
+                }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -478,17 +530,29 @@ class InventoryViewModel(
             )
 
     private val rawBatchesState: StateFlow<UiState<SyncSnapshot<List<StockBatch>>>> =
-        workspaceIdFlow
+        accessibleWorkspaceIdFlow
             .flatMapLatest { workspaceId ->
-                repository.observeWorkspaceBatches(workspaceId)
-                    .map<SyncSnapshot<List<StockBatch>>, UiState<SyncSnapshot<List<StockBatch>>>> {
-                        UiState.Success(it)
-                    }
-                    .catch { error ->
-                        val root = unwrapFirestoreOrThrow(error)
-                        Log.w(TAG, "Error observing workspace batches", root)
-                        emit(UiState.Error(root.message ?: "Unable to load batches"))
-                    }
+                if (workspaceId == null) {
+                    flowOf(
+                        UiState.Success(
+                            SyncSnapshot(
+                                data = emptyList(),
+                                isFromCache = true,
+                                hasPendingWrites = false,
+                            )
+                        )
+                    )
+                } else {
+                    repository.observeWorkspaceBatches(workspaceId)
+                        .map<SyncSnapshot<List<StockBatch>>, UiState<SyncSnapshot<List<StockBatch>>>> {
+                            UiState.Success(it)
+                        }
+                        .catch { error ->
+                            val root = unwrapFirestoreOrThrow(error)
+                            Log.w(TAG, "Error observing workspace batches", root)
+                            emit(UiState.Error(root.message ?: "Unable to load batches"))
+                        }
+                }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -497,16 +561,16 @@ class InventoryViewModel(
             )
 
     private val rawCountHistoryState: StateFlow<UiState<SyncSnapshot<List<CountHistory>>>> =
-        combine(workspaceIdFlow, _historyListenerActive) { workspaceId, active ->
+        combine(accessibleWorkspaceIdFlow, _historyListenerActive) { workspaceId, active ->
             workspaceId to active
         }
             .distinctUntilChanged()
             .flatMapLatest { (workspaceId, active) ->
-                if (!active) {
+                if (!active || workspaceId == null) {
                     flowOf(
                         UiState.Success(
                             SyncSnapshot(
-                                data = _cachedRecentHistory.value,
+                                data = if (workspaceId == null) emptyList() else _cachedRecentHistory.value,
                                 isFromCache = true,
                                 hasPendingWrites = false,
                             )
@@ -536,12 +600,12 @@ class InventoryViewModel(
             )
 
     private val rawMessagesState: StateFlow<UiState<SyncSnapshot<List<TeamMessage>>>> =
-        combine(workspaceIdFlow, _chatListenerActive) { workspaceId, active ->
+        combine(accessibleWorkspaceIdFlow, _chatListenerActive) { workspaceId, active ->
             workspaceId to active
         }
             .distinctUntilChanged()
             .flatMapLatest { (workspaceId, active) ->
-                if (!active) {
+                if (!active || workspaceId == null) {
                     flowOf(
                         UiState.Success(
                             SyncSnapshot(
@@ -574,15 +638,19 @@ class InventoryViewModel(
             )
 
     private val rawCountSessionsState: StateFlow<List<CountSession>> =
-        workspaceIdFlow
+        accessibleWorkspaceIdFlow
             .flatMapLatest { workspaceId ->
-                repository.observeWorkspaceCountSessions(workspaceId)
-                    .map { it.data }
-                    .catch { error ->
-                        val root = unwrapFirestoreOrThrow(error)
-                        Log.w(TAG, "Error observing count sessions", root)
-                        emit(emptyList())
-                    }
+                if (workspaceId == null) {
+                    flowOf(emptyList())
+                } else {
+                    repository.observeWorkspaceCountSessions(workspaceId)
+                        .map { it.data }
+                        .catch { error ->
+                            val root = unwrapFirestoreOrThrow(error)
+                            Log.w(TAG, "Error observing count sessions", root)
+                            emit(emptyList())
+                        }
+                }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -656,7 +724,7 @@ class InventoryViewModel(
     }
 
     private val filterCriteria = combine(
-        _globalTableSearchQuery,
+        debouncedGlobalSearchQuery,
         _selectedWarehouseFilterId,
         categorySubLocationFilter,
         statusAndOnlineFilter,
@@ -812,10 +880,9 @@ class InventoryViewModel(
 
                     val matchesStock = when (criteria.stockFilter) {
                         StockFilter.ALL -> true
-                        StockFilter.IN_STOCK -> !item.isOutOfStock && !item.isLowStock
+                        StockFilter.IN_STOCK -> !item.isOutOfStock
                         StockFilter.UNCOUNTED -> !item.isCounted
                         StockFilter.VARIANCE -> item.countVariance != null && !isZeroQty(item.countVariance!!)
-                        StockFilter.LOW_STOCK -> item.isLowStock || item.isOutOfStock
                         StockFilter.OUT_OF_STOCK -> item.isOutOfStock
                     }
 
@@ -839,20 +906,19 @@ class InventoryViewModel(
                     .filter { it.isNotBlank() }
                     .distinct()
                     .sorted()
-                val locations = (allItems.map { it.location } +
-                    allItems.flatMap { item -> item.locationCounts.map { it.locationName } } +
-                    warehouses.map { it.location })
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .sorted()
+                val locations = com.example.util.QuantityAndSortUtils.mergeFacilityLocations(
+                    allItems.map { it.location } +
+                        allItems.flatMap { item -> item.locationCounts.map { it.locationName } } +
+                        warehouses.map { it.location }
+                )
 
                 val metrics = InventoryMetrics(
                     totalSkus = allItems.size,
                     totalInStockQty = roundQty3(allItems.sumOf { it.inStockQty }),
-                    totalAvailableQty = roundQty3(allItems.sumOf { it.availableQty }),
-                    incomingQty = roundQty3(allItems.sumOf { it.orderedQty + it.inTransitQty }),
-                    lowStockCount = allItems.count { it.isLowStock },
+                    countedSkus = allItems.count { it.isCounted },
+                    varianceSkus = allItems.count {
+                        it.countVariance != null && !isZeroQty(it.countVariance!!)
+                    },
                     outOfStockCount = allItems.count { it.isOutOfStock },
                     pendingSyncCount = pendingCount,
                 )
@@ -922,7 +988,7 @@ class InventoryViewModel(
     }
 
     private val countSearchAndWarehouse = combine(
-        _globalTableSearchQuery,
+        debouncedGlobalSearchQuery,
         _countWarehouseFilterId,
         _countQuickStatusFilter,
     ) { q, whId, status ->
@@ -1007,13 +1073,11 @@ class InventoryViewModel(
                     .filter { it.isNotBlank() }
                     .distinct()
                     .sorted()
-                val locations = (allItems.map { it.location } +
-                    allItems.flatMap { item -> item.locationCounts.map { it.locationName } } +
-                    warehouses.map { it.location })
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .sorted()
+                val locations = com.example.util.QuantityAndSortUtils.mergeFacilityLocations(
+                    allItems.map { it.location } +
+                        allItems.flatMap { item -> item.locationCounts.map { it.locationName } } +
+                        warehouses.map { it.location }
+                )
 
                 val countedItems = allItems.filter { it.isCounted }
                 val netVar = roundQty3(countedItems.sumOf { it.countVariance ?: 0.0 })
@@ -1079,7 +1143,7 @@ class InventoryViewModel(
     )
 
     private val historyBaseFilter = combine(
-        _historySearchQuery,
+        debouncedHistorySearchQuery,
         _historyVarianceFilter,
         _historyDateFilter,
         _historyCustomDate,
@@ -1130,6 +1194,15 @@ class InventoryViewModel(
                 val categories = items.map { it.category }.filter { it.isNotBlank() }.distinct().sorted()
                 val staffNames = allRecords.map { it.countedByName.trim() }
                     .filter { it.isNotBlank() }
+                    .distinct()
+                    .sorted()
+                val warehouseNames = (
+                    warehouses.map { it.name.trim() } +
+                        allRecords.flatMap { rec ->
+                            rec.warehouseBreakdown.map { it.warehouseName.trim() } +
+                                rec.batchBreakdown.map { it.warehouseName.trim() }
+                        }
+                    ).filter { it.isNotBlank() }
                     .distinct()
                     .sorted()
                 val q = criteria.query.trim().lowercase()
@@ -1197,6 +1270,7 @@ class InventoryViewModel(
                         historyByItemId = historyByItemId,
                         items = items,
                         warehouses = warehouses,
+                        warehouseNames = warehouseNames,
                         categories = categories,
                         staffNames = staffNames,
                         searchQuery = criteria.query,
@@ -1231,7 +1305,10 @@ class InventoryViewModel(
             is UiState.Loading -> UiState.Loading
             is UiState.Error -> UiState.Error(rawWh.message)
             is UiState.Success -> {
-                val warehouses = rawWh.data.data
+                val warehouses = rawWh.data.data.sortedWith(
+                    compareByDescending<Warehouse> { it.isDefault }
+                        .thenBy { it.name.lowercase() }
+                )
                 val items = (rawItems as? UiState.Success)?.data?.data.orEmpty()
                 val counts = items.filter { it.warehouseId.isNotBlank() }
                     .groupingBy { it.warehouseId }
@@ -1261,17 +1338,24 @@ class InventoryViewModel(
         )
 
     val activityState: StateFlow<UiState<List<StockActivity>>> =
-        workspaceIdFlow
-            .flatMapLatest { workspaceId ->
-                repository.observeWorkspaceActivity(workspaceId)
-                    .map<SyncSnapshot<List<StockActivity>>, UiState<List<StockActivity>>> {
-                        UiState.Success(it.data)
-                    }
-                    .catch { error ->
-                        val root = unwrapFirestoreOrThrow(error)
-                        Log.w(TAG, "Error observing workspace activity", root)
-                        emit(UiState.Error(root.message ?: "Unable to load activity log"))
-                    }
+        combine(accessibleWorkspaceIdFlow, _activityListenerActive) { workspaceId, active ->
+            workspaceId to active
+        }
+            .distinctUntilChanged()
+            .flatMapLatest { (workspaceId, active) ->
+                if (!active || workspaceId == null) {
+                    flowOf(UiState.Success(emptyList()))
+                } else {
+                    repository.observeWorkspaceActivity(workspaceId)
+                        .map<SyncSnapshot<List<StockActivity>>, UiState<List<StockActivity>>> {
+                            UiState.Success(it.data)
+                        }
+                        .catch { error ->
+                            val root = unwrapFirestoreOrThrow(error)
+                            Log.w(TAG, "Error observing workspace activity", root)
+                            emit(UiState.Error(root.message ?: "Unable to load activity log"))
+                        }
+                }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -1282,7 +1366,7 @@ class InventoryViewModel(
     val batchesState: StateFlow<UiState<BatchesUiModel>> = combine(
         rawBatchesState,
         rawItemsState,
-        _batchSearchQuery,
+        debouncedBatchSearchQuery,
         _batchFilter,
     ) { rawBatches, rawItems, query, filter ->
         when (rawBatches) {
@@ -1396,12 +1480,13 @@ class InventoryViewModel(
     val dashboardState: StateFlow<UiState<DashboardUiModel>> = combine(
         rawItemsState,
         stockCountDomainBundle,
-        _cachedRecentHistory,
-    ) { rawItems, bundle, history ->
+        rawCountHistoryState,
+    ) { rawItems, bundle, rawHistory ->
         val rawBatches = bundle.batches
         val rawWarehouses = bundle.warehouses
         val activeWs = bundle.audit.workspace
         val sessions = bundle.audit.sessions
+        val history = (rawHistory as? UiState.Success)?.data?.data ?: _cachedRecentHistory.value
         when {
             rawItems is UiState.Loading && rawBatches is UiState.Loading -> UiState.Loading
             rawItems is UiState.Error -> UiState.Error(rawItems.message)
@@ -1460,6 +1545,9 @@ class InventoryViewModel(
 
                 val batchHealth = DashboardAnalyticsUtils.computeBatchHealthCounts(batches)
                 val categorySummaries = DashboardAnalyticsUtils.computeCategorySummaries(items)
+                val inventoryAccuracy = DashboardAnalyticsUtils.computeInventoryAccuracy(items, warehouses)
+                val dailyAuditTrend = DashboardAnalyticsUtils.computeDailyAuditTrend(history, days = 14)
+                val topVarianceTornado = DashboardAnalyticsUtils.computeTopVarianceTornado(items, limit = 8)
                 val categories = items.map { it.category }.filter { it.isNotBlank() }.distinct().sorted()
                 val expiredBatches = batches.filter { it.expiryStatus == BatchExpiryStatus.EXPIRED }
                 val expiringSoonBatches = batches.filter { it.expiryStatus == BatchExpiryStatus.EXPIRING_SOON }
@@ -1470,7 +1558,6 @@ class InventoryViewModel(
                     DashboardUiModel(
                         totalSkus = items.size,
                         totalInStockUnits = roundQty3(items.sumOf { it.inStockQty }),
-                        lowStockCount = items.count { it.isLowStock },
                         outOfStockCount = items.count { it.isOutOfStock },
                         countedSkus = countedItems.size,
                         uncountedSkus = items.size - countedItems.size,
@@ -1479,8 +1566,11 @@ class InventoryViewModel(
                         overageSkus = items.count { it.varianceStatus == CountVarianceStatus.OVERAGE },
                         totalCountedUnits = roundQty3(countedItems.sumOf { it.physicalCountQty ?: 0.0 }),
                         netCountVariance = roundQty3(countedItems.sumOf { it.countVariance ?: 0.0 }),
+                        inventoryAccuracy = inventoryAccuracy,
                         warehouseSummaries = warehouseSummaries,
                         categorySummaries = categorySummaries,
+                        dailyAuditTrend = dailyAuditTrend,
+                        topVarianceTornado = topVarianceTornado,
                         totalAuditsRecorded = history.size,
                         recentAudits = history.take(5),
                         validBatchesCount = batchHealth.validCount,
@@ -1530,6 +1620,21 @@ class InventoryViewModel(
                 _selectedWorkspaceId.compareAndSet(null, wsId)
             }.onFailure { err ->
                 Log.w(TAG, "Initial workspace check failed", err)
+            }
+        }
+        viewModelScope.launch {
+            var lastSyncedKey: Pair<String, String?>? = null
+            activeWorkspace.collect { ws ->
+                if (ws != null &&
+                    currentUserId in ws.memberUids &&
+                    !ws.isMemberBlocked(currentUserId)
+                ) {
+                    val key = ws.id to ws.memberNames[currentUserId]
+                    if (key != lastSyncedKey) {
+                        lastSyncedKey = key
+                        repository.syncOwnMemberName(ws)
+                    }
+                }
             }
         }
     }
@@ -2201,6 +2306,54 @@ class InventoryViewModel(
         }
     }
 
+    fun deleteTeamMessage(
+        message: TeamMessage,
+        onComplete: () -> Unit = {},
+    ) {
+        val workspaceId = activeWorkspace.value?.id ?: return
+        if (message.senderUid != currentUserId || message.id.isBlank()) {
+            _snackbarMessages.tryEmit("You can only delete your own chat messages")
+            onComplete()
+            return
+        }
+        viewModelScope.launch {
+            _isMutating.value = true
+            val wasOffline = !isOnline.value
+            var errorMsg: String? = null
+            var timedOut = false
+            val job = launch {
+                repository.deleteTeamMessage(
+                    workspaceId = workspaceId,
+                    messageId = message.id,
+                ).onFailure { err ->
+                    val msg = err.localizedMessage ?: "Unable to delete message"
+                    errorMsg = msg
+                    if (timedOut) {
+                        _snackbarMessages.tryEmit(msg)
+                    }
+                }
+            }
+            if (wasOffline) {
+                _isMutating.value = false
+                onComplete()
+                _snackbarMessages.tryEmit("Message deletion queued offline")
+            } else {
+                val finished = withTimeoutOrNull(ONLINE_MUTATION_TIMEOUT_MS) { job.join() } != null
+                timedOut = !finished
+                _isMutating.value = false
+                if (errorMsg != null) {
+                    _snackbarMessages.tryEmit(errorMsg!!)
+                } else if (!finished) {
+                    onComplete()
+                    _snackbarMessages.tryEmit("Deleting message — syncing")
+                } else {
+                    onComplete()
+                    _snackbarMessages.tryEmit("Message deleted")
+                }
+            }
+        }
+    }
+
     fun buildPhysicalCountCsvBytes(): ByteArray {
         val items = (rawItemsState.value as? UiState.Success)?.data?.data.orEmpty()
         val batchesByItem = (rawBatchesState.value as? UiState.Success)?.data?.data.orEmpty()
@@ -2441,6 +2594,89 @@ class InventoryViewModel(
                 _snackbarMessages.tryEmit("Workspace renamed")
             }.onFailure { err ->
                 _snackbarMessages.tryEmit(err.localizedMessage ?: "Rename failed")
+            }
+        }
+    }
+
+    fun toggleMemberBlocked(targetUid: String, blocked: Boolean) {
+        val ws = activeWorkspace.value ?: return
+        val memberName = ws.memberDisplayName(targetUid)
+        viewModelScope.launch {
+            _isMutating.value = true
+            val result = repository.setMemberBlocked(ws, targetUid, blocked)
+            _isMutating.value = false
+            result.onSuccess {
+                _snackbarMessages.tryEmit(
+                    if (blocked) "Blocked $memberName from accessing workspace"
+                    else "Restored access for $memberName",
+                )
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(err.localizedMessage ?: "Unable to update member access")
+            }
+        }
+    }
+
+    fun setAllTeamMembersBlocked(blocked: Boolean) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch {
+            _isMutating.value = true
+            val result = repository.setAllNonOwnerMembersBlocked(ws, blocked)
+            _isMutating.value = false
+            result.onSuccess {
+                _snackbarMessages.tryEmit(
+                    if (blocked) "Blocked all non-admin team members"
+                    else "Unblocked all team members",
+                )
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(err.localizedMessage ?: "Unable to update team access")
+            }
+        }
+    }
+
+    fun removeWorkspaceMember(targetUid: String, onComplete: () -> Unit = {}) {
+        val ws = activeWorkspace.value ?: return
+        val memberName = ws.memberDisplayName(targetUid)
+        viewModelScope.launch {
+            _isMutating.value = true
+            val result = repository.removeMemberFromWorkspace(ws, targetUid)
+            _isMutating.value = false
+            result.onSuccess {
+                onComplete()
+                _snackbarMessages.tryEmit("Removed $memberName from ${ws.name}")
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(err.localizedMessage ?: "Unable to remove team member")
+            }
+        }
+    }
+
+    fun updateTeamAllowedModules(modules: List<String>, onComplete: () -> Unit = {}) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch {
+            _isMutating.value = true
+            val result = repository.updateTeamAllowedModules(ws, modules)
+            _isMutating.value = false
+            result.onSuccess {
+                onComplete()
+                _snackbarMessages.tryEmit("Updated team member module access")
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(err.localizedMessage ?: "Unable to save permissions")
+            }
+        }
+    }
+
+    fun leaveActiveWorkspace(onComplete: () -> Unit = {}) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch {
+            _isMutating.value = true
+            val result = repository.leaveWorkspace(ws)
+            _isMutating.value = false
+            result.onSuccess {
+                _selectedWorkspaceId.value = null
+                _cachedRecentHistory.value = emptyList()
+                onComplete()
+                _snackbarMessages.tryEmit("Left workspace \"${ws.name}\"")
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(err.localizedMessage ?: "Unable to leave workspace")
             }
         }
     }

@@ -13,10 +13,10 @@ data class CsvParseResult(
 
 object CsvInventoryParser {
 
-    const val SAMPLE_CSV = """name,sku,warehouse,category,subCategory,specifications,location,uom,qtyOfPkg,inStockQty,safetyStockQty,leadTimeDays,notes
-Kraft Shipping Boxes (Large),PKG-204,Main Warehouse,Packaging,Corrugated Cartons,18x12x12 double-wall 32ECT,Aisle A2,boxes,20,120,25,5,Standard export cartons
-Nylon Cable Ties (UV Black),HDW-088,Main Warehouse,Hardware,Fastening,300mm x 4.8mm tensile 22kg,Bin C4,packs,100,45,15,7,Production harness bundle
-Steel Hex Bolts M8,FAS-310,Raw Materials Store,Fasteners,Metric Bolts,SS304 M8x30mm DIN 933,Rack D1,pcs,50,500,100,10,Assembly line B fasteners"""
+    const val SAMPLE_CSV = """name,sku,warehouse,category,subCategory,specifications,location,uom,qtyOfPkg,inStockQty,notes
+Kraft Shipping Boxes (Large),PKG-204,Main Warehouse,Packaging,Corrugated Cartons,18x12x12 double-wall 32ECT,Aisle A2,boxes,20,120,Standard export cartons
+Nylon Cable Ties (UV Black),HDW-088,Main Warehouse,Hardware,Fastening,300mm x 4.8mm tensile 22kg,Bin C4,packs,100,45,Production harness bundle
+Steel Hex Bolts M8,FAS-310,Raw Materials Store,Fasteners,Metric Bolts,SS304 M8x30mm DIN 933,Rack D1,pcs,50,500,Assembly line B fasteners"""
 
     /**
      * Decodes raw CSV bytes exported from Android, Google Sheets, WPS, or Windows/Mac Excel,
@@ -142,18 +142,7 @@ Steel Hex Bolts M8,FAS-310,Raw Materials Store,Fasteners,Metric Bolts,SS304 M8x3
             val uom = col("uom", 7).ifBlank { "pcs" }.take(24)
             val qtyOfPkg = parsePositiveDecimal(col("qtyOfPkg", 8), defaultValue = 1.0, max = 1_000_000.0)
             val inStockQty = parseNonNegDecimal(col("inStockQty", 9), defaultValue = 0.0)
-            val onHoldQty = parseNonNegDecimal(col("onHoldQty", -1), defaultValue = 0.0)
-            val orderedQty = parseNonNegDecimal(col("orderedQty", -1), defaultValue = 0.0)
-            val committedQty = parseNonNegDecimal(col("committedQty", -1), defaultValue = 0.0)
-            val allocatedQty = parseNonNegDecimal(col("allocatedQty", -1), defaultValue = 0.0)
-            val backOrderQty = parseNonNegDecimal(col("backOrderQty", -1), defaultValue = 0.0)
-            val inTransitQty = parseNonNegDecimal(col("inTransitQty", -1), defaultValue = 0.0)
-            val damagedQty = parseNonNegDecimal(col("damagedQty", -1), defaultValue = 0.0)
-            val blockedQty = parseNonNegDecimal(col("blockedQty", -1), defaultValue = 0.0)
-            val safetyStockQty = parseNonNegDecimal(col("safetyStockQty", 10), defaultValue = 5.0)
-            val leadTimeDays = parseNonNegLong(col("leadTimeDays", 11), defaultValue = 0L, max = 3650L)
-            val safetyStockDays = parseNonNegLong(col("safetyStockDays", -1), defaultValue = 0L, max = 3650L)
-            val notes = col("notes", 12).take(300)
+            val notes = col("notes", 10).take(300)
 
             parsed.add(
                 CsvItemDraft(
@@ -167,17 +156,6 @@ Steel Hex Bolts M8,FAS-310,Raw Materials Store,Fasteners,Metric Bolts,SS304 M8x3
                     uom = uom,
                     qtyOfPkg = qtyOfPkg,
                     inStockQty = inStockQty,
-                    onHoldQty = onHoldQty,
-                    orderedQty = orderedQty,
-                    committedQty = committedQty,
-                    allocatedQty = allocatedQty,
-                    backOrderQty = backOrderQty,
-                    inTransitQty = inTransitQty,
-                    damagedQty = damagedQty,
-                    blockedQty = blockedQty,
-                    safetyStockQty = safetyStockQty,
-                    leadTimeDays = leadTimeDays,
-                    safetyStockDays = safetyStockDays,
                     notes = notes,
                 ),
             )
@@ -251,39 +229,6 @@ Steel Hex Bolts M8,FAS-310,Raw Materials Store,Fasteners,Metric Bolts,SS304 M8x3
                 "instockqty", "instock", "quantity", "qty", "stock", "onhand", "count", "balance",
                 "库存", "库存数量", "在库数量", "现有库存", "数量", "实盘数量", "庫存", "庫存數量", "數量" -> "inStockQty"
 
-                "onholdqty", "onhold", "holdqty",
-                "暂扣数量", "冻结数量", "挂起数量", "暫扣數量" -> "onHoldQty"
-
-                "orderedqty", "ordered", "onorderqty",
-                "已订购数量", "订购数量", "在订数量", "訂購數量" -> "orderedQty"
-
-                "committedqty", "committed",
-                "已承诺数量", "已占用数量", "承诺数量", "已承諾數量" -> "committedQty"
-
-                "allocatedqty", "allocated",
-                "已分配数量", "分配数量", "已分配數量" -> "allocatedQty"
-
-                "backorderqty", "backorder", "backorderedqty",
-                "欠交数量", "缺货数量", "补货数量", "欠交數量" -> "backOrderQty"
-
-                "intransitqty", "intransit", "transitqty",
-                "在途数量", "运输中数量", "在途數量" -> "inTransitQty"
-
-                "damagedqty", "damaged",
-                "损坏数量", "不良品数量", "破损数量", "損壞數量" -> "damagedQty"
-
-                "blockedqty", "blocked",
-                "锁定数量", "禁用数量", "鎖定數量" -> "blockedQty"
-
-                "safetystockqty", "safetystock", "minthreshold", "min", "minstock", "reorder", "reorderlevel",
-                "安全库存", "最低库存", "警戒库存", "安全库存数量", "安全庫存" -> "safetyStockQty"
-
-                "leadtimedays", "leadtime",
-                "交货期", "提前期", "采购周期", "交期天数", "交貨期" -> "leadTimeDays"
-
-                "safetystockdays", "safetydays",
-                "安全天数", "安全库存天数", "安全天數" -> "safetyStockDays"
-
                 "notes", "note", "description", "desc", "remarks",
                 "备注", "说明", "描述", "備註", "說明" -> "notes"
 
@@ -294,14 +239,6 @@ Steel Hex Bolts M8,FAS-310,Raw Materials Store,Fasteners,Metric Bolts,SS304 M8x3
             }
         }
         return if (mapping.containsKey("name") || mapping.size >= 2) mapping else null
-    }
-
-    private fun parseNonNegLong(raw: String, defaultValue: Long, max: Long = 100_000_000L): Long {
-        if (raw.isBlank()) return defaultValue
-        val numeric = raw.replace(",", "").trim()
-        return numeric.toLongOrNull()?.coerceIn(0L, max)
-            ?: numeric.toDoubleOrNull()?.toLong()?.coerceIn(0L, max)
-            ?: defaultValue
     }
 
     private fun parseNonNegDecimal(raw: String, defaultValue: Double, max: Double = 100_000_000.0): Double {

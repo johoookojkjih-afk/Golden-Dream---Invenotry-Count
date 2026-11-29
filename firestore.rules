@@ -34,7 +34,12 @@ service cloud.firestore {
 
     function isWorkspaceMember(workspaceId) {
       return exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
-             request.auth.uid in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.memberUids;
+             (request.auth.uid in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.memberUids) &&
+             (
+               get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid ||
+               !('blockedMemberUids' in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data) ||
+               !(request.auth.uid in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.blockedMemberUids)
+             );
     }
 
     function isWorkspaceOwner(workspaceId) {
@@ -68,6 +73,36 @@ service cloud.firestore {
              (!('activeSessionLockedAt' in data) || data.activeSessionLockedAt == null || (data.activeSessionLockedAt is timestamp && data.activeSessionLockedAt <= request.time));
     }
 
+    function isValidWorkspaceAccessFields(data) {
+      return (!('memberNames' in data) || (data.memberNames is map && data.memberNames.size() <= 50)) &&
+             (!('blockedMemberUids' in data) || (
+               data.blockedMemberUids is list &&
+               data.blockedMemberUids.size() <= 50 &&
+               !(data.ownerId in data.blockedMemberUids)
+             )) &&
+             (!('teamAllowedModules' in data) || (
+               data.teamAllowedModules is list &&
+               data.teamAllowedModules.size() <= 10 &&
+               data.teamAllowedModules.hasOnly([
+                 'STOCK_COUNT', 'BATCHES', 'TEAM_CHAT', 'INVENTORY', 'COUNT_HISTORY', 'WAREHOUSES'
+               ])
+             ));
+    }
+
+    function isValidOwnMemberNameDelta() {
+      return !('memberNames' in incoming().diff(existing()).affectedKeys()) ||
+             (
+               ('memberNames' in incoming()) &&
+               incoming().memberNames is map &&
+               incoming().memberNames.size() <= 50 &&
+               incoming().memberNames.diff(existing().get('memberNames', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+               (request.auth.uid in incoming().memberNames) &&
+               incoming().memberNames[request.auth.uid] is string &&
+               incoming().memberNames[request.auth.uid].size() >= 1 &&
+               incoming().memberNames[request.auth.uid].size() <= 60
+             );
+    }
+
     function isValidWorkspace(data) {
       return data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
              data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
@@ -76,7 +111,8 @@ service cloud.firestore {
              data.memberUids[0] is string &&
              data.ownerId in data.memberUids &&
              data.memberCount is int && data.memberCount == data.memberUids.size() &&
-             isValidWorkspaceAuditFields(data);
+             isValidWorkspaceAuditFields(data) &&
+             isValidWorkspaceAccessFields(data);
     }
 
     function isValidWorkspaceInvite(data) {
@@ -123,6 +159,7 @@ service cloud.firestore {
              (!('countSessionId' in data) || (data.countSessionId is string && data.countSessionId.size() <= 128)) &&
              (!('countSessionTitle' in data) || (data.countSessionTitle is string && data.countSessionTitle.size() <= 80)) &&
              (!('packageSummary' in data) || (data.packageSummary is string && data.packageSummary.size() <= 300)) &&
+             (!('countNotes' in data) || (data.countNotes is string && data.countNotes.size() <= 300)) &&
              (!('locationCounts' in data) || (
                data.locationCounts is list &&
                data.locationCounts.size() <= 100 &&
@@ -293,7 +330,11 @@ service cloud.firestore {
                        request.auth.uid in incoming().memberUids &&
                        incoming().memberCount == 1 &&
                        incoming().keys().hasAll(['name', 'ownerId', 'joinCode', 'memberUids', 'memberCount', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['name', 'ownerId', 'joinCode', 'memberUids', 'memberCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'name', 'ownerId', 'joinCode', 'memberUids', 'memberCount',
+                         'memberNames', 'blockedMemberUids', 'teamAllowedModules',
+                         'createdAt', 'updatedAt'
+                       ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
 
@@ -307,8 +348,11 @@ service cloud.firestore {
                        (
                          (
                            request.auth.uid == existing().ownerId &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'name', 'blindCountMode',
+                             'memberUids', 'memberCount', 'memberNames',
+                             'blockedMemberUids', 'teamAllowedModules',
                              'activeSessionId', 'activeSessionTitle', 'activeSessionStatus',
                              'activeSessionScopeWarehouseId', 'activeSessionScopeWarehouseName',
                              'activeSessionScopeCategory', 'activeSessionScopeAbcClass', 'activeSessionStartedAt', 'activeSessionLockedAt',
@@ -322,7 +366,14 @@ service cloud.firestore {
                            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
                            incoming().memberCount == existing().memberCount + 1 &&
                            exists(/databases/$(database)/documents/workspaceInvites/$(existing().joinCode)) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'memberNames', 'updatedAt']) &&
+                           isValidOwnMemberNameDelta()
+                         ) ||
+                         (
+                           (request.auth.uid in existing().memberUids) &&
+                           (!('blockedMemberUids' in existing()) || !(request.auth.uid in existing().blockedMemberUids)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberNames', 'updatedAt']) &&
+                           isValidOwnMemberNameDelta()
                          ) ||
                          (
                            request.auth.uid != existing().ownerId &&
@@ -331,7 +382,14 @@ service cloud.firestore {
                            existing().memberUids.hasAll(incoming().memberUids) &&
                            incoming().memberUids.size() == existing().memberUids.size() - 1 &&
                            incoming().memberCount == existing().memberCount - 1 &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'memberNames', 'updatedAt']) &&
+                           (
+                             !('memberNames' in incoming().diff(existing()).affectedKeys()) ||
+                             (
+                               incoming().get('memberNames', {}).diff(existing().get('memberNames', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+                               !(request.auth.uid in incoming().get('memberNames', {}))
+                             )
+                           )
                          )
                        );
 
@@ -403,7 +461,7 @@ service cloud.firestore {
                              incoming().diff(existing()).affectedKeys().hasOnly([
                                'physicalCountQty', 'goodCountQty', 'damagedCountQty',
                                'countSessionId', 'countSessionTitle',
-                               'packageSummary', 'locationCounts', 'countedByUid', 'countedByName', 'lastCountedAt',
+                               'packageSummary', 'countNotes', 'locationCounts', 'countedByUid', 'countedByName', 'lastCountedAt',
                                'updatedByUid', 'updatedByName', 'updatedAt'
                              ]) &&
                              (!('inStockQty' in existing()) || incoming().inStockQty == existing().inStockQty) &&
@@ -601,7 +659,12 @@ service cloud.firestore {
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          isWorkspaceMember(workspaceId);
 
-        allow update, delete: if false;
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isWorkspaceMember(workspaceId) &&
+                         existing().senderUid == request.auth.uid;
       }
     }
 

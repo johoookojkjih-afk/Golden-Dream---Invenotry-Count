@@ -26,10 +26,24 @@ enum class BatchTableColumn(
     STATUS(label = "Status", shortHeader = "STATUS"),
 }
 
+enum class CountHistoryColumn(
+    val label: String,
+    val shortHeader: String,
+) {
+    DATE_TIME(label = "Date / Time", shortHeader = "DATE / TIME"),
+    SKU(label = "SKU", shortHeader = "SKU"),
+    ITEM_NAME(label = "Item Name", shortHeader = "ITEM NAME"),
+    ERP_BAL(label = "ERP Bal.", shortHeader = "ERP BAL."),
+    COUNTED(label = "Counted", shortHeader = "COUNTED"),
+    DIFF_STATUS(label = "Diff / Status", shortHeader = "DIFF / STATUS"),
+    COUNTED_BY(label = "Counted By", shortHeader = "COUNTED BY"),
+}
+
 enum class TableColumnScope(val prefKey: String) {
     INVENTORY_MASTER("erp_cols_inventory_master"),
     STOCK_COUNT("erp_cols_stock_count"),
     BATCHES("erp_cols_batches"),
+    COUNT_HISTORY("erp_cols_count_history"),
 }
 
 object TableColumnPreferences {
@@ -38,6 +52,7 @@ object TableColumnPreferences {
 
     val defaultErpColumns: Set<ErpItemColumn> = ErpItemColumn.entries.toSet()
     val defaultBatchColumns: Set<BatchTableColumn> = BatchTableColumn.entries.toSet()
+    val defaultHistoryColumns: Set<CountHistoryColumn> = CountHistoryColumn.entries.toSet()
 
     fun <T : Enum<T>> toggleColumnSafely(
         current: Set<T>,
@@ -68,6 +83,14 @@ object TableColumnPreferences {
             .mapNotNull { token -> BatchTableColumn.entries.firstOrNull { it.name == token.trim() } }
             .toSet()
         return parsed.ifEmpty { defaultBatchColumns }
+    }
+
+    fun decodeHistoryColumns(raw: String?): Set<CountHistoryColumn> {
+        if (raw.isNullOrBlank()) return defaultHistoryColumns
+        val parsed = raw.split(DELIMITER)
+            .mapNotNull { token -> CountHistoryColumn.entries.firstOrNull { it.name == token.trim() } }
+            .toSet()
+        return parsed.ifEmpty { defaultHistoryColumns }
     }
 
     fun loadErpColumns(
@@ -103,6 +126,22 @@ object TableColumnPreferences {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(TableColumnScope.BATCHES.prefKey, encodeColumns(safeCols))
+            .apply()
+    }
+
+    fun loadHistoryColumns(context: Context): Set<CountHistoryColumn> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return decodeHistoryColumns(prefs.getString(TableColumnScope.COUNT_HISTORY.prefKey, null))
+    }
+
+    fun saveHistoryColumns(
+        context: Context,
+        columns: Set<CountHistoryColumn>,
+    ) {
+        val safeCols = columns.ifEmpty { defaultHistoryColumns }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(TableColumnScope.COUNT_HISTORY.prefKey, encodeColumns(safeCols))
             .apply()
     }
 }

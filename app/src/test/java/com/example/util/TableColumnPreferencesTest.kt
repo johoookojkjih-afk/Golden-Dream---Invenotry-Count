@@ -53,4 +53,29 @@ class TableColumnPreferencesTest {
             TableColumnPreferences.decodeBatchColumns("UNKNOWN"),
         )
     }
+
+    @Test
+    fun `encode and decode CountHistoryColumns round-trip preserves subset and falls back cleanly`() {
+        val subset = setOf(
+            CountHistoryColumn.DATE_TIME,
+            CountHistoryColumn.SKU,
+            CountHistoryColumn.COUNTED,
+            CountHistoryColumn.DIFF_STATUS,
+        )
+        val encoded = TableColumnPreferences.encodeColumns(subset)
+        assertEquals(subset, TableColumnPreferences.decodeHistoryColumns(encoded))
+
+        assertEquals(
+            TableColumnPreferences.defaultHistoryColumns,
+            TableColumnPreferences.decodeHistoryColumns(null),
+        )
+        assertEquals(
+            TableColumnPreferences.defaultHistoryColumns,
+            TableColumnPreferences.decodeHistoryColumns(""),
+        )
+        assertEquals(
+            TableColumnPreferences.defaultHistoryColumns,
+            TableColumnPreferences.decodeHistoryColumns("NOT_A_COLUMN"),
+        )
+    }
 }

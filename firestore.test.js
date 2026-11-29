@@ -34,17 +34,6 @@ function buildItemPayload(overrides = {}) {
     uom: "rolls",
     qtyOfPkg: 12,
     inStockQty: 40,
-    onHoldQty: 2,
-    orderedQty: 20,
-    committedQty: 5,
-    allocatedQty: 4,
-    backOrderQty: 0,
-    inTransitQty: 10,
-    damagedQty: 1,
-    blockedQty: 0,
-    safetyStockQty: 10,
-    leadTimeDays: 7,
-    safetyStockDays: 3,
     notes: "4x6 shipping labels",
     updatedByUid: ALICE_UID,
     updatedByName: "Alice",
@@ -646,6 +635,7 @@ test("Physical Count: member can record & clear physicalCountQty and multi-locat
   await assertSucceeds(
     extRef.update({
       physicalCountQty: 96,
+      countNotes: "Verified drum rack labels",
       locationCounts: [
         { locationName: "Location A", warehouseId: "wh_main", warehouseName: "Main Warehouse", quantity: 56, uom: "kg" },
         { locationName: "Location B", warehouseId: "", warehouseName: "", quantity: 40, uom: "kg" },
@@ -659,10 +649,25 @@ test("Physical Count: member can record & clear physicalCountQty and multi-locat
     })
   );
 
+  // Reject oversized countNotes (> 300 chars)
+  await assertFails(
+    extRef.update({
+      physicalCountQty: 96,
+      countNotes: "n".repeat(301),
+      countedByUid: ALICE_UID,
+      countedByName: "Alice",
+      lastCountedAt: adminTimestamp(),
+      updatedByUid: ALICE_UID,
+      updatedByName: "Alice",
+      updatedAt: adminTimestamp(),
+    })
+  );
+
   // Member can clear physicalCountQty & locationCounts back to null/[]
   await assertSucceeds(
     extRef.update({
       physicalCountQty: null,
+      countNotes: "",
       locationCounts: [],
       countedByUid: "",
       countedByName: "",
@@ -997,13 +1002,31 @@ test("Team Chat Messages: member can post & read immutable messages with tags/ta
       })
   );
 
-  // Immutable: update and delete must fail
+  // Messages cannot be edited, and only the sender (active member) can delete their own message
   await assertFails(msgRef.update({ text: "Edited text" }));
-  await assertFails(msgRef.delete());
 
-  // Non-member blocked from reading or writing messages
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  // Another workspace member cannot delete Alice's message
+  await assertFails(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_1")
+      .delete()
+  );
+
+  // Non-member blocked from reading, writing, or deleting messages
   await assertFails(
     charlieDb.collection("workspaces").doc("ws_alice").collection("messages").get()
+  );
+  await assertFails(
+    charlieDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_1")
+      .delete()
   );
   await assertFails(
     charlieDb
@@ -1021,6 +1044,9 @@ test("Team Chat Messages: member can post & read immutable messages with tags/ta
         createdAt: now,
       })
   );
+
+  // Sender (Alice) CAN delete her own message
+  await assertSucceeds(msgRef.delete());
 });
 
 test("Package Summary: accepts optional packageSummary across items, locations, batches, and countHistory; rejects oversized strings", async () => {
@@ -1611,6 +1637,192 @@ test("ABC Cycle Count Priority: supervisor/owner can set abcClass A/B/C (even wh
   );
 });
 
+test("Team Directory, Member Blocking & Module Permissions: Admin controls access while blocked members are denied subcollections", async () => {
+  await seedWorkspaceAndItem();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
 
+  // Admin can create a new workspace with memberNames, blockedMemberUids, and teamAllowedModules
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc("ws_dir").set({
+      name: "Dir Warehouse",
+      ownerId: ALICE_UID,
+      joinCode: "DIR123",
+      memberUids: [ALICE_UID],
+      memberNames: { [ALICE_UID]: "Alice Admin" },
+      blockedMemberUids: [],
+      teamAllowedModules: ["STOCK_COUNT", "BATCHES", "TEAM_CHAT"],
+      memberCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
+  // Bob CANNOT spoof Alice's name on join
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberCount: 2,
+      [`memberNames.${ALICE_UID}`]: "Fake Alice",
+      updatedAt: now,
+    })
+  );
 
+  // Bob joins with his own display name in memberNames
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberCount: 2,
+      [`memberNames.${BOB_UID}`]: "Bob Worker",
+      updatedAt: now,
+    })
+  );
+
+  // Bob can sync his own display name, but cannot touch Alice's entry
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      [`memberNames.${BOB_UID}`]: "Bob Lead Counter",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      [`memberNames.${ALICE_UID}`]: "Hijacked",
+      updatedAt: now,
+    })
+  );
+
+  // Non-owner CANNOT update teamAllowedModules or block anyone
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      teamAllowedModules: ["STOCK_COUNT", "INVENTORY"],
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      blockedMemberUids: [ALICE_UID],
+      updatedAt: now,
+    })
+  );
+
+  // Owner CANNOT add herself to blockedMemberUids or write invalid module names
+  await assertFails(
+    aliceDb.collection("workspaces").doc("ws_alice").update({
+      blockedMemberUids: [ALICE_UID],
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("workspaces").doc("ws_alice").update({
+      teamAllowedModules: ["DASHBOARD"],
+      updatedAt: now,
+    })
+  );
+
+  // Owner CAN update teamAllowedModules cleanly
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc("ws_alice").update({
+      teamAllowedModules: ["STOCK_COUNT", "BATCHES", "TEAM_CHAT", "INVENTORY"],
+      updatedAt: now,
+    })
+  );
+
+  // Owner blocks Bob
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc("ws_alice").update({
+      blockedMemberUids: [BOB_UID],
+      updatedAt: now,
+    })
+  );
+
+  // Blocked Bob can STILL read workspace header (so UI shows Blocked screen cleanly)
+  await assertSucceeds(bobDb.collection("workspaces").doc("ws_alice").get());
+
+  // Blocked Bob is DENIED all workspace subcollection reads & writes
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").collection("items").get()
+  );
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").collection("items").doc("item_1").update({
+      physicalCountQty: 42,
+      goodCountQty: 42,
+      damagedCountQty: 0,
+      countedByUid: BOB_UID,
+      countedByName: "Bob",
+      lastCountedAt: now,
+      updatedByUid: BOB_UID,
+      updatedByName: "Bob",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").collection("warehouses").get()
+  );
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").collection("batches").get()
+  );
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").collection("messages").get()
+  );
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      [`memberNames.${BOB_UID}`]: "Bob Trying Write",
+      updatedAt: now,
+    })
+  );
+
+  // Owner CAN still access everything and unblock Bob
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc("ws_alice").collection("items").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc("ws_alice").update({
+      blockedMemberUids: [],
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc("ws_alice").collection("items").get()
+  );
+
+  // Owner CAN remove Bob from workspace (clearing memberUids, memberCount, blockedMemberUids, memberNames)
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc("ws_alice").update({
+      memberUids: [ALICE_UID],
+      memberCount: 1,
+      blockedMemberUids: [],
+      memberNames: {},
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("workspaces").doc("ws_alice").get());
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").collection("items").get()
+  );
+
+  // Blocked member CAN still leave voluntarily if they haven't been removed yet
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberCount: 2,
+      [`memberNames.${BOB_UID}`]: "Bob Worker",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc("ws_alice").update({
+      blockedMemberUids: [BOB_UID],
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      memberUids: [ALICE_UID],
+      memberCount: 1,
+      memberNames: {},
+      updatedAt: now,
+    })
+  );
+});

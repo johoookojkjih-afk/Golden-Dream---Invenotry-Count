@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material3.Button
@@ -44,14 +45,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -61,7 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.AbcPriorityClass
 import com.example.data.model.InventoryItem
 import com.example.data.model.Warehouse
-import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.tabularMono
 import com.example.util.InventorySearchUtils.searchAndSort
 
 private enum class SetupAssignmentMode(val label: String) {
@@ -92,6 +98,7 @@ fun WarehouseAbcSetupScreen(
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var showBulkWarehouseDialog by remember { mutableStateOf(false) }
     var showBulkAbcDialog by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
 
     BackHandler(enabled = selectedIds.isNotEmpty()) {
         selectedIds = emptySet()
@@ -131,8 +138,12 @@ fun WarehouseAbcSetupScreen(
                     sortedItems.firstOrNull { it.id == singleItemId } ?: sortedItems.firstOrNull()
                 }
 
-                val displayedItems by remember(sortedItems, filterWarehouseId, filterAbcClass) {
-                    derivedStateOf {
+                var displayedItems by remember { mutableStateOf(sortedItems) }
+                LaunchedEffect(sortedItems, searchQuery, filterWarehouseId, filterAbcClass) {
+                    if (searchQuery.isNotEmpty()) {
+                        delay(300L)
+                    }
+                    displayedItems = withContext(Dispatchers.Default) {
                         searchAndSort(
                             sortedBaseItems = sortedItems,
                             query = searchQuery,
@@ -162,21 +173,21 @@ fun WarehouseAbcSetupScreen(
                     modifier = Modifier
                         .widthIn(max = 920.dp)
                         .fillMaxSize(),
-                    contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 96.dp),
+                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item(key = "setup_header_card", contentType = "setup_header") {
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("warehouse_abc_setup_header"),
                         ) {
                             Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -231,15 +242,15 @@ fun WarehouseAbcSetupScreen(
                         item(key = "single_item_setup_card", contentType = "single_setup") {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(18.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("single_item_setup_card"),
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
                                         text = "SINGLE-ITEM ASSIGNMENT",
@@ -339,10 +350,11 @@ fun WarehouseAbcSetupScreen(
                                             ) {
                                                 FilledTonalButton(
                                                     onClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         onAssignWarehouseToItems(listOf(target), singleWarehouseSelection) {}
                                                     },
                                                     enabled = !isMutating,
-                                                    shape = RoundedCornerShape(12.dp),
+                                                    shape = RoundedCornerShape(10.dp),
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .heightIn(min = 48.dp)
@@ -353,11 +365,12 @@ fun WarehouseAbcSetupScreen(
                                                 Button(
                                                     onClick = {
                                                         if (model.isWorkspaceOwner) {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                             onAssignAbcClassToItems(listOf(target), singleAbcSelection) {}
                                                         }
                                                     },
                                                     enabled = !isMutating && model.isWorkspaceOwner,
-                                                    shape = RoundedCornerShape(12.dp),
+                                                    shape = RoundedCornerShape(10.dp),
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .heightIn(min = 48.dp)
@@ -386,13 +399,13 @@ fun WarehouseAbcSetupScreen(
                                 } else {
                                     MaterialTheme.colorScheme.surface
                                 },
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(
                                     width = 1.dp,
                                     color = if (selectedBulkItems.isNotEmpty()) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                                     } else {
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)
+                                        MaterialTheme.colorScheme.outline
                                     },
                                 ),
                                 modifier = Modifier
@@ -400,8 +413,8 @@ fun WarehouseAbcSetupScreen(
                                     .testTag("bulk_setup_action_bar"),
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -478,19 +491,19 @@ fun WarehouseAbcSetupScreen(
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = if (displayedItems.isNotEmpty()) {
-                                RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+                                RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
                             } else {
-                                RoundedCornerShape(14.dp)
+                                RoundedCornerShape(12.dp)
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
                                     width = 1.dp,
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.24f),
+                                    color = MaterialTheme.colorScheme.outline,
                                     shape = if (displayedItems.isNotEmpty()) {
-                                        RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+                                        RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
                                     } else {
-                                        RoundedCornerShape(14.dp)
+                                        RoundedCornerShape(12.dp)
                                     },
                                 ),
                         ) {
@@ -559,7 +572,7 @@ fun WarehouseAbcSetupScreen(
                                 }
 
                                 if (displayedItems.isNotEmpty()) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.fillMaxWidth(),
@@ -569,25 +582,25 @@ fun WarehouseAbcSetupScreen(
                                         }
                                         Text(
                                             text = "SKU",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.width(86.dp),
+                                            modifier = Modifier.width(76.dp),
                                         )
                                         Text(
                                             text = "ITEM & WAREHOUSE",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.weight(1f),
                                         )
                                         Text(
                                             text = "ABC",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.primary,
                                             textAlign = TextAlign.Center,
-                                            modifier = Modifier.width(44.dp),
+                                            modifier = Modifier.width(40.dp),
                                         )
                                     }
                                 }
@@ -597,20 +610,24 @@ fun WarehouseAbcSetupScreen(
 
                     if (displayedItems.isEmpty()) {
                         item(key = "setup_empty", contentType = "empty_state") {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = "No items match your current search or filters.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(20.dp),
-                                )
-                            }
+                            val hasActiveFilter = searchQuery.isNotBlank() || filterWarehouseId != null || filterAbcClass != null
+                            ErpEmptyState(
+                                icon = Icons.Rounded.SearchOff,
+                                title = "No matching items",
+                                subtitle = if (hasActiveFilter) {
+                                    "No items match your current search or filters."
+                                } else {
+                                    "Synced items will appear here for warehouse and ABC priority setup."
+                                },
+                                actionLabel = if (hasActiveFilter) "Clear Filters" else null,
+                                onAction = if (hasActiveFilter) {
+                                    {
+                                        searchQuery = ""
+                                        filterWarehouseId = null
+                                        filterAbcClass = null
+                                    }
+                                } else null,
+                            )
                         }
                     } else {
                         itemsIndexed(
@@ -627,9 +644,21 @@ fun WarehouseAbcSetupScreen(
                             }
                             val isLast = idx == displayedItems.lastIndex
                             val shape = if (isLast) {
-                                RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp)
+                                RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
                             } else {
                                 RoundedCornerShape(0.dp)
+                            }
+
+                            val onRowClick = remember(item.id, setupMode, isSelected, model.warehouses) {
+                                {
+                                    if (setupMode == SetupAssignmentMode.BULK) {
+                                        selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                    } else {
+                                        singleItemId = item.id
+                                        singleWarehouseSelection = model.warehouses.firstOrNull { it.id == item.warehouseId }
+                                        singleAbcSelection = item.resolvedAbcClass
+                                    }
+                                }
                             }
 
                             Column(
@@ -638,19 +667,11 @@ fun WarehouseAbcSetupScreen(
                                     .clip(shape)
                                     .background(rowBg)
                                     .border(
-                                        width = 0.75.dp,
-                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                                        width = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outline,
                                         shape = shape,
                                     )
-                                    .clickable {
-                                        if (setupMode == SetupAssignmentMode.BULK) {
-                                            selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
-                                        } else {
-                                            singleItemId = item.id
-                                            singleWarehouseSelection = model.warehouses.firstOrNull { it.id == item.warehouseId }
-                                            singleAbcSelection = item.resolvedAbcClass
-                                        }
-                                    }
+                                    .clickable(onClick = onRowClick)
                                     .testTag("setup_item_row_${item.id}"),
                             ) {
                                 Row(
@@ -679,35 +700,37 @@ fun WarehouseAbcSetupScreen(
                                         )
                                     }
 
-                                    Box(modifier = Modifier.width(86.dp).padding(end = 6.dp)) {
+                                    Box(modifier = Modifier.width(76.dp).padding(end = 5.dp)) {
                                         Surface(
                                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
                                             shape = RoundedCornerShape(5.dp),
                                         ) {
                                             Text(
                                                 text = item.sku.ifBlank { "—" },
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                fontFamily = JetBrainsMonoFontFamily,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp).tabularMono(),
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                                             )
                                         }
                                     }
 
-                                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 5.dp)) {
                                         Text(
                                             text = item.name,
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 11.sp,
+                                                lineHeight = 13.5.sp,
+                                            ),
                                             fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             text = item.warehouseName.ifBlank { "Unassigned Warehouse" },
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -716,7 +739,7 @@ fun WarehouseAbcSetupScreen(
 
                                     Box(
                                         contentAlignment = Alignment.Center,
-                                        modifier = Modifier.width(44.dp),
+                                        modifier = Modifier.width(40.dp),
                                     ) {
                                         AbcPriorityBadge(
                                             abcClass = item.resolvedAbcClass,
@@ -738,6 +761,7 @@ fun WarehouseAbcSetupScreen(
                         isSaving = isMutating,
                         onDismiss = { showBulkWarehouseDialog = false },
                         onConfirm = { targetWarehouse ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onAssignWarehouseToItems(selectedBulkItems, targetWarehouse) {
                                 showBulkWarehouseDialog = false
                                 selectedIds = emptySet()
@@ -754,6 +778,7 @@ fun WarehouseAbcSetupScreen(
                         isSaving = isMutating,
                         onDismiss = { showBulkAbcDialog = false },
                         onConfirm = { targetAbc ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onAssignAbcClassToItems(selectedBulkItems, targetAbc) {
                                 showBulkAbcDialog = false
                                 selectedIds = emptySet()

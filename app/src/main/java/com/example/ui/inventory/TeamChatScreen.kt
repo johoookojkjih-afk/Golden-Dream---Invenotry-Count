@@ -29,14 +29,17 @@ import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -50,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -59,25 +63,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.InventoryItem
 import com.example.data.model.MessageTagPriority
 import com.example.data.model.TaggedItemRef
 import com.example.data.model.TeamMessage
-import com.example.ui.theme.AmberShortage
-import com.example.ui.theme.AmberShortageSoft
-import com.example.ui.theme.CrimsonAlert
-import com.example.ui.theme.CrimsonSoft
-import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.util.QuantityAndSortUtils.formatQty
+import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.tabularMono
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -91,14 +96,20 @@ fun TeamChatScreen(
         taggedItems: List<InventoryItem>,
         onComplete: () -> Unit,
     ) -> Unit,
+    onDeleteMessage: (
+        message: TeamMessage,
+        onComplete: () -> Unit,
+    ) -> Unit = { _, done -> done() },
     onTaggedItemClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val timeFormatter = remember { SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()) }
+    val haptics = LocalHapticFeedback.current
     var draftText by remember { mutableStateOf("") }
     var selectedPriority by remember { mutableStateOf(MessageTagPriority.NOTE) }
     val selectedTaggedItems = remember { mutableStateListOf<InventoryItem>() }
     var showTagPicker by remember { mutableStateOf(false) }
+    var deletingMessage by remember { mutableStateOf<TeamMessage?>(null) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -141,16 +152,22 @@ fun TeamChatScreen(
                 }
 
                 val activeMentionQuery = remember(draftText) { extractActiveMentionQuery(draftText) }
-                val mentionSuggestions = remember(activeMentionQuery, model.items) {
+                var mentionSuggestions by remember { mutableStateOf<List<InventoryItem>>(emptyList()) }
+                LaunchedEffect(activeMentionQuery, model.items) {
                     if (activeMentionQuery == null) {
-                        emptyList()
+                        mentionSuggestions = emptyList()
                     } else {
-                        val q = activeMentionQuery.lowercase()
-                        model.items.filter { item ->
-                            q.isEmpty() ||
-                                item.sku.lowercase().contains(q) ||
-                                item.name.lowercase().contains(q)
-                        }.take(8)
+                        if (activeMentionQuery.isNotEmpty()) {
+                            delay(120L)
+                        }
+                        mentionSuggestions = withContext(Dispatchers.Default) {
+                            val q = activeMentionQuery.lowercase()
+                            model.items.filter { item ->
+                                q.isEmpty() ||
+                                    item.sku.lowercase().contains(q) ||
+                                    item.name.lowercase().contains(q)
+                            }.take(8)
+                        }
                     }
                 }
 
@@ -163,14 +180,14 @@ fun TeamChatScreen(
                     // Header info strip
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -203,11 +220,11 @@ fun TeamChatScreen(
                             }
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(8.dp),
                             ) {
                                 Text(
                                     text = "${model.messages.size}",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelMedium.tabularMono(),
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
@@ -222,66 +239,45 @@ fun TeamChatScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(20.dp),
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(20.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ErpEmptyState(
+                                    icon = Icons.Rounded.Forum,
+                                    title = "Coordinate physical counts in real time",
+                                    subtitle = "Tag specific SKUs with shortage alerts, expiry warnings, or recount notes so teammates can tap straight into the item.",
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Forum,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(44.dp),
+                                    AssistChip(
+                                        onClick = {
+                                            selectedPriority = MessageTagPriority.SHORTAGE_ALERT
+                                            draftText = "Shortage check needed on @"
+                                        },
+                                        label = { Text("Shortage check") },
                                     )
-                                    Text(
-                                        text = "Coordinate physical counts in real time",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        textAlign = TextAlign.Center,
+                                    AssistChip(
+                                        onClick = {
+                                            selectedPriority = MessageTagPriority.EXPIRY_WARNING
+                                            draftText = "Near-expiry batch found for @"
+                                        },
+                                        label = { Text("Expiry alert") },
                                     )
-                                    Text(
-                                        text = "Tag specific SKUs with shortage alerts, expiry warnings, or recount notes so teammates can tap straight into the item.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center,
+                                    AssistChip(
+                                        onClick = {
+                                            selectedPriority = MessageTagPriority.URGENT
+                                            draftText = "Recount requested in depot for @"
+                                        },
+                                        label = { Text("Recount request") },
                                     )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        AssistChip(
-                                            onClick = {
-                                                selectedPriority = MessageTagPriority.SHORTAGE_ALERT
-                                                draftText = "Shortage check needed on @"
-                                            },
-                                            label = { Text("Shortage check") },
-                                        )
-                                        AssistChip(
-                                            onClick = {
-                                                selectedPriority = MessageTagPriority.EXPIRY_WARNING
-                                                draftText = "Near-expiry batch found for @"
-                                            },
-                                            label = { Text("Expiry alert") },
-                                        )
-                                        AssistChip(
-                                            onClick = {
-                                                selectedPriority = MessageTagPriority.URGENT
-                                                draftText = "Recount requested in depot for @"
-                                            },
-                                            label = { Text("Recount request") },
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -296,7 +292,7 @@ fun TeamChatScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .testTag("team_chat_message_list"),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 items(
@@ -311,6 +307,11 @@ fun TeamChatScreen(
                                         isMine = isMine,
                                         timestampText = tsText,
                                         onTaggedItemClick = onTaggedItemClick,
+                                        onRequestDelete = if (isMine) {
+                                            { deletingMessage = msg }
+                                        } else {
+                                            null
+                                        },
                                     )
                                 }
                             }
@@ -356,14 +357,14 @@ fun TeamChatScreen(
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+                            shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
+                                .padding(horizontal = 8.dp)
                                 .testTag("chat_mention_suggestions"),
                         ) {
                             Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Row(
@@ -398,7 +399,7 @@ fun TeamChatScreen(
                                                 draftText = replaceActiveMention(draftText, item.sku)
                                             },
                                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
-                                            shape = RoundedCornerShape(10.dp),
+                                            shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier.testTag("mention_suggestion_${item.sku}"),
                                         ) {
                                             Row(
@@ -408,8 +409,7 @@ fun TeamChatScreen(
                                             ) {
                                                 Text(
                                                     text = item.sku,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    style = MaterialTheme.typography.labelMedium.tabularMono(),
                                                     fontWeight = FontWeight.Bold,
                                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 )
@@ -431,13 +431,13 @@ fun TeamChatScreen(
                     // Bottom Composer
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
-                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             // Priority dropdown selector
                             val priorityOptions = remember {
@@ -540,6 +540,7 @@ fun TeamChatScreen(
                                     (draftText.isNotBlank() || selectedTaggedItems.isNotEmpty())
                                 FilledIconButton(
                                     onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         val msgText = draftText.trim()
                                         val tagsSnapshot = selectedTaggedItems.toList()
                                         val prioritySnapshot = selectedPriority
@@ -576,6 +577,43 @@ fun TeamChatScreen(
                         },
                     )
                 }
+
+                deletingMessage?.let { targetMsg ->
+                    AlertDialog(
+                        onDismissRequest = { if (!isMutating) deletingMessage = null },
+                        title = { Text("Delete this message?") },
+                        text = {
+                            val preview = targetMsg.text.trim().ifBlank {
+                                "${targetMsg.taggedItems.size} tagged SKU(s)"
+                            }
+                            Text("Remove \"$preview\" from team chat for all members?")
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onDeleteMessage(targetMsg) {
+                                        deletingMessage = null
+                                    }
+                                },
+                                enabled = !isMutating,
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.testTag("confirm_delete_chat_message_button"),
+                            ) {
+                                Text("Delete")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { deletingMessage = null },
+                                enabled = !isMutating,
+                            ) {
+                                Text("Cancel")
+                            }
+                        },
+                        modifier = Modifier.testTag("delete_chat_message_dialog"),
+                    )
+                }
             }
         }
     }
@@ -587,6 +625,7 @@ private fun TeamMessageBubble(
     isMine: Boolean,
     timestampText: String,
     onTaggedItemClick: (String) -> Unit,
+    onRequestDelete: (() -> Unit)? = null,
 ) {
     val (tagBg, tagFg) = priorityTagColors(message.tagEnum)
     val bubbleBg = if (isMine) {
@@ -600,7 +639,7 @@ private fun TeamMessageBubble(
     ) {
         tagFg.copy(alpha = 0.45f)
     } else {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)
+        MaterialTheme.colorScheme.outline
     }
 
     Row(
@@ -609,7 +648,7 @@ private fun TeamMessageBubble(
     ) {
         Surface(
             color = bubbleBg,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, bubbleBorder),
             modifier = Modifier
                 .widthIn(max = 560.dp)
@@ -617,7 +656,7 @@ private fun TeamMessageBubble(
                 .testTag("chat_message_${message.id}"),
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
@@ -649,7 +688,7 @@ private fun TeamMessageBubble(
                     }
                     Surface(
                         color = tagBg,
-                        shape = RoundedCornerShape(7.dp),
+                        shape = RoundedCornerShape(8.dp),
                     ) {
                         Text(
                             text = message.tagEnum.label,
@@ -680,11 +719,32 @@ private fun TeamMessageBubble(
                     }
                 }
 
-                Text(
-                    text = timestampText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = timestampText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (isMine && onRequestDelete != null) {
+                        IconButton(
+                            onClick = onRequestDelete,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("delete_chat_message_${message.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete message",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -727,12 +787,11 @@ private fun TaggedItemChipCard(
                     ) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(8.dp),
                         ) {
                             Text(
                                 text = tagged.sku,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelSmall.tabularMono(),
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -769,15 +828,21 @@ private fun TagItemPickerSheet(
     var search by remember { mutableStateOf("") }
     var draftSelectedIds by remember(alreadySelectedIds) { mutableStateOf(alreadySelectedIds) }
 
-    val filtered = remember(items, search) {
-        val q = search.trim().lowercase()
-        if (q.isEmpty()) {
-            items
-        } else {
-            items.filter { item ->
-                item.sku.lowercase().contains(q) ||
-                    item.name.lowercase().contains(q) ||
-                    item.category.lowercase().contains(q)
+    var filtered by remember { mutableStateOf(items) }
+    LaunchedEffect(items, search) {
+        if (search.isNotEmpty()) {
+            delay(300L)
+        }
+        filtered = withContext(Dispatchers.Default) {
+            val q = search.trim().lowercase()
+            if (q.isEmpty()) {
+                items
+            } else {
+                items.filter { item ->
+                    item.sku.lowercase().contains(q) ||
+                        item.name.lowercase().contains(q) ||
+                        item.category.lowercase().contains(q)
+                }
             }
         }
     }
@@ -848,14 +913,17 @@ private fun TagItemPickerSheet(
                     contentType = { "picker_item" },
                 ) { item ->
                     val isChecked = item.id in draftSelectedIds
-                    Surface(
-                        onClick = {
+                    val onToggleItem = remember(item.id, isChecked) {
+                        {
                             draftSelectedIds = if (isChecked) {
                                 draftSelectedIds - item.id
                             } else {
                                 draftSelectedIds + item.id
                             }
-                        },
+                        }
+                    }
+                    Surface(
+                        onClick = onToggleItem,
                         color = if (isChecked) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                         } else {
@@ -867,7 +935,7 @@ private fun TagItemPickerSheet(
                             color = if (isChecked) {
                                 MaterialTheme.colorScheme.primary
                             } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                                MaterialTheme.colorScheme.outline
                             },
                         ),
                         modifier = Modifier
@@ -899,20 +967,19 @@ private fun TagItemPickerSheet(
                                 ) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.primaryContainer,
-                                        shape = RoundedCornerShape(6.dp),
+                                        shape = RoundedCornerShape(8.dp),
                                     ) {
                                         Text(
                                             text = item.sku,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = JetBrainsMonoFontFamily,
+                                            style = MaterialTheme.typography.labelSmall.tabularMono(),
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
                                     }
                                     Text(
-                                        text = "Closing: ${formatQty(item.inStockQty)} ${item.uom}",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = "Closing: ${formatDisplayQty(item.inStockQty)} ${item.uom}",
+                                        style = MaterialTheme.typography.labelSmall.tabularMono(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
@@ -929,14 +996,14 @@ private fun TagItemPickerSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
 
             Button(
                 onClick = {
                     val chosen = items.filter { it.id in draftSelectedIds }
                     onApply(chosen)
                 },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -949,11 +1016,14 @@ private fun TagItemPickerSheet(
 }
 
 @Composable
-private fun priorityTagColors(priority: MessageTagPriority): Pair<Color, Color> = when (priority) {
-    MessageTagPriority.NOTE -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
-    MessageTagPriority.SHORTAGE_ALERT -> AmberShortageSoft to AmberShortage
-    MessageTagPriority.EXPIRY_WARNING -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
-    MessageTagPriority.URGENT -> CrimsonSoft to CrimsonAlert
+private fun priorityTagColors(priority: MessageTagPriority): Pair<Color, Color> {
+    val semantic = LocalErpSemanticColors.current
+    return when (priority) {
+        MessageTagPriority.NOTE -> semantic.infoBg to semantic.infoFg
+        MessageTagPriority.SHORTAGE_ALERT -> semantic.shortBg to semantic.shortFg
+        MessageTagPriority.EXPIRY_WARNING -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        MessageTagPriority.URGENT -> semantic.overageBg to semantic.overageFg
+    }
 }
 
 private fun extractActiveMentionQuery(text: String): String? {

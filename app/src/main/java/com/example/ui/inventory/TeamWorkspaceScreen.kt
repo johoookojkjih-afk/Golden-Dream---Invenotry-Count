@@ -24,22 +24,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AddBusiness
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,18 +58,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.Workspace
-import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.tabularMono
 
 @Composable
 fun TeamWorkspaceScreen(
     activeWorkspace: Workspace?,
     workspaces: List<Workspace>,
+    currentUserId: String = "",
     userDisplayName: String,
     userEmail: String,
     isOnline: Boolean,
@@ -69,14 +83,26 @@ fun TeamWorkspaceScreen(
     onCreateWorkspace: (String, () -> Unit) -> Unit,
     onJoinWorkspace: (String, () -> Unit) -> Unit,
     onRenameWorkspace: (String, () -> Unit) -> Unit,
+    onToggleMemberBlocked: (String, Boolean) -> Unit = { _, _ -> },
+    onSetAllMembersBlocked: (Boolean) -> Unit = {},
+    onRemoveMember: (String, () -> Unit) -> Unit = { _, done -> done() },
+    onUpdateTeamAllowedModules: (List<String>, () -> Unit) -> Unit = { _, done -> done() },
+    onLeaveWorkspace: (() -> Unit) -> Unit = { done -> done() },
     onCodeCopied: (String) -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val semantic = LocalErpSemanticColors.current
+
     var showCreateDialog by remember { mutableStateOf(false) }
     var showJoinDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var memberPendingRemoval by remember { mutableStateOf<String?>(null) }
+    var showLeaveConfirm by remember { mutableStateOf(false) }
+
+    val isOwner = activeWorkspace?.isOwner(currentUserId) == true
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -86,53 +112,88 @@ fun TeamWorkspaceScreen(
             modifier = Modifier
                 .widthIn(max = 840.dp)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (activeWorkspace != null) {
                 item(key = "active_ws_card", contentType = "active_ws") {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "ACTIVE WORKSPACE",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
-                                    )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "ACTIVE WORKSPACE",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Surface(
+                                            color = if (isOwner) semantic.infoBg else semantic.matchBg,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(
+                                                0.5.dp,
+                                                (if (isOwner) semantic.infoFg else semantic.matchFg).copy(alpha = 0.35f),
+                                            ),
+                                        ) {
+                                            Text(
+                                                text = if (isOwner) "Admin" else "Team Member",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isOwner) semantic.infoFg else semantic.matchFg,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = activeWorkspace.name,
-                                        style = MaterialTheme.typography.headlineSmall,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                IconButton(onClick = { showRenameDialog = true }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "Rename workspace",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
+                                if (isOwner) {
+                                    IconButton(
+                                        onClick = { showRenameDialog = true },
+                                        modifier = Modifier.testTag("rename_workspace_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Rename workspace",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                    }
                                 }
                             }
 
                             Surface(
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
@@ -144,29 +205,31 @@ fun TeamWorkspaceScreen(
                                         )
                                         Text(
                                             text = activeWorkspace.joinCode,
-                                            fontFamily = JetBrainsMonoFontFamily,
+                                            style = MaterialTheme.typography.headlineSmall.tabularMono().copy(
+                                                fontSize = 24.sp,
+                                                letterSpacing = 3.sp,
+                                            ),
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 26.sp,
-                                            letterSpacing = 3.sp,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.testTag("workspace_join_code"),
                                         )
                                     }
 
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                         IconButton(
                                             onClick = {
                                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                                 clipboard.setPrimaryClip(
                                                     ClipData.newPlainText("Markhor ERP Code", activeWorkspace.joinCode),
                                                 )
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 onCodeCopied("Copied code ${activeWorkspace.joinCode}")
                                             },
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.ContentCopy,
                                                 contentDescription = "Copy invite code",
-                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                tint = MaterialTheme.colorScheme.primary,
                                             )
                                         }
                                         IconButton(
@@ -184,7 +247,7 @@ fun TeamWorkspaceScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.Share,
                                                 contentDescription = "Share invite code",
-                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                tint = MaterialTheme.colorScheme.primary,
                                             )
                                         }
                                     }
@@ -194,18 +257,43 @@ fun TeamWorkspaceScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.People,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = "${activeWorkspace.memberCount} synced team member(s) · Share this code so teammates can collaborate on other phones",
+                                    text = "${activeWorkspace.memberCount} member(s) · Share code so teammates join from their phones",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                    modifier = Modifier.weight(1f),
                                 )
+                            }
+
+                            if (!isOwner) {
+                                OutlinedButton(
+                                    onClick = { showLeaveConfirm = true },
+                                    enabled = !isMutating,
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = semantic.overageFg,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp)
+                                        .testTag("leave_workspace_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ExitToApp,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Leave Workspace")
+                                }
                             }
                         }
                     }
@@ -215,11 +303,11 @@ fun TeamWorkspaceScreen(
             item(key = "team_actions", contentType = "actions_row") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = { showJoinDialog = true },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
@@ -235,7 +323,7 @@ fun TeamWorkspaceScreen(
                     }
                     FilledTonalButton(
                         onClick = { showCreateDialog = true },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
@@ -252,32 +340,345 @@ fun TeamWorkspaceScreen(
                 }
             }
 
+            // Team Members & Access Control Directory
+            if (activeWorkspace != null) {
+                item(key = "team_directory_card", contentType = "team_directory") {
+                    val sortedMembers = remember(activeWorkspace.memberUids, activeWorkspace.memberNames, activeWorkspace.ownerId) {
+                        activeWorkspace.memberUids.sortedWith(
+                            compareBy<String>(
+                                { it != activeWorkspace.ownerId },
+                                { activeWorkspace.memberDisplayName(it).lowercase() },
+                            ),
+                        )
+                    }
+                    val nonOwners = remember(activeWorkspace.memberUids, activeWorkspace.ownerId) {
+                        activeWorkspace.nonOwnerMemberUids()
+                    }
+                    val allTeamBlocked = nonOwners.isNotEmpty() && nonOwners.all { it in activeWorkspace.blockedMemberUids }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("team_directory_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AdminPanelSettings,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "TEAM DIRECTORY (${sortedMembers.size})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = if (isOwner) {
+                                                "Block, unblock, or remove member access"
+                                            } else {
+                                                "Members in ${activeWorkspace.name}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+
+                                if (isOwner && nonOwners.isNotEmpty()) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onSetAllMembersBlocked(!allTeamBlocked)
+                                        },
+                                        enabled = !isMutating,
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = if (allTeamBlocked) semantic.matchBg else semantic.overageBg,
+                                            contentColor = if (allTeamBlocked) semantic.matchFg else semantic.overageFg,
+                                        ),
+                                        modifier = Modifier.testTag("toggle_block_all_members_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (allTeamBlocked) Icons.Rounded.LockOpen else Icons.Rounded.Block,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (allTeamBlocked) "Unblock All" else "Block All",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+
+                            sortedMembers.forEachIndexed { idx, memberUid ->
+                                val memberIsOwner = activeWorkspace.isOwner(memberUid)
+                                val memberBlocked = activeWorkspace.isMemberBlocked(memberUid)
+                                val memberName = activeWorkspace.memberDisplayName(memberUid)
+                                val isYou = memberUid == currentUserId
+
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .testTag("team_member_row_$memberUid"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = if (isYou) "$memberName (You)" else memberName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val (badgeBg, badgeFg, badgeLabel) = when {
+                                            memberIsOwner -> Triple(semantic.infoBg, semantic.infoFg, "Admin")
+                                            memberBlocked -> Triple(semantic.overageBg, semantic.overageFg, "Blocked")
+                                            else -> Triple(semantic.matchBg, semantic.matchFg, "Active")
+                                        }
+                                        Surface(
+                                            color = badgeBg,
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text(
+                                                text = badgeLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = badgeFg,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+
+                                    if (isOwner && !memberIsOwner) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onToggleMemberBlocked(memberUid, !memberBlocked)
+                                            },
+                                            enabled = !isMutating,
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = if (memberBlocked) semantic.matchFg else semantic.overageFg,
+                                            ),
+                                            modifier = Modifier
+                                                .height(36.dp)
+                                                .testTag("member_block_toggle_$memberUid"),
+                                        ) {
+                                            Text(
+                                                text = if (memberBlocked) "Unblock" else "Block",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { memberPendingRemoval = memberUid },
+                                            enabled = !isMutating,
+                                            modifier = Modifier.testTag("member_remove_button_$memberUid"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PersonRemove,
+                                                contentDescription = "Remove $memberName",
+                                                tint = semantic.overageFg,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Admin-Only: Team Member App Access (Speed Mode)
+                if (isOwner) {
+                    item(key = "team_permissions_card", contentType = "team_permissions") {
+                        val savedModules = activeWorkspace.resolvedTeamAllowedModules()
+                        var draftModules by remember(activeWorkspace.id, activeWorkspace.teamAllowedModules) {
+                            mutableStateOf(savedModules)
+                        }
+                        val hasChanges = draftModules != savedModules
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("team_module_permissions_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "TEAM MEMBER APP ACCESS (SPEED MODE)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "Choose which modules workers see for faster loading on mobile devices",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                )
+
+                                Workspace.CONFIGURABLE_TEAM_MODULES.forEach { moduleKey ->
+                                    val (label, desc) = modulePermissionMeta(moduleKey)
+                                    val checked = moduleKey in draftModules
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = desc,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = checked,
+                                            enabled = !isMutating,
+                                            onCheckedChange = { enabled ->
+                                                draftModules = if (enabled) {
+                                                    draftModules + moduleKey
+                                                } else {
+                                                    draftModules - moduleKey
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("module_toggle_$moduleKey"),
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            draftModules = Workspace.DEFAULT_TEAM_ALLOWED_MODULES.toSet()
+                                        },
+                                        enabled = !isMutating,
+                                    ) {
+                                        Text("Worker Defaults")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onUpdateTeamAllowedModules(
+                                                Workspace.CONFIGURABLE_TEAM_MODULES.filter { it in draftModules },
+                                            ) {}
+                                        },
+                                        enabled = hasChanges && !isMutating,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("save_team_permissions_button"),
+                                    ) {
+                                        Text(if (isMutating) "Saving…" else "Save Access")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "offline_cloud_card", contentType = "info_card") {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.CloudDone,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(24.dp),
+                            tint = semantic.matchFg,
+                            modifier = Modifier.size(22.dp),
                         )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = if (isOnline) "Cloud Sync Active (Free Spark Tier)" else "Offline Collaboration Active",
+                                text = if (isOnline) "Cloud Sync Active" else "Offline Collaboration Active",
                                 style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "All inventory items, ERP closing balances, physical counts, batches, and audit snapshots are cached locally on this phone. Multi-warehouse counts and history snapshots sync cleanly when back online.",
+                                text = "Inventory items, ERP closing balances, physical counts, batches, and audit snapshots are cached locally on this phone and sync automatically.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -301,15 +702,16 @@ fun TeamWorkspaceScreen(
                     contentType = { "workspace_row" },
                 ) { ws ->
                     val isSelected = ws.id == activeWorkspace?.id
+                    val blockedHere = ws.isMemberBlocked(currentUserId)
                     Surface(
                         onClick = { onSwitchWorkspace(ws) },
                         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -320,9 +722,13 @@ fun TeamWorkspaceScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "Code ${ws.joinCode} · ${ws.memberCount} member(s)",
+                                    text = buildString {
+                                        append("Code ${ws.joinCode} · ${ws.memberCount} member(s)")
+                                        if (ws.isOwner(currentUserId)) append(" · Admin")
+                                        if (blockedHere) append(" · Blocked")
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (blockedHere) semantic.overageFg else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             if (isSelected) {
@@ -340,12 +746,12 @@ fun TeamWorkspaceScreen(
             item(key = "account_card", contentType = "account_card") {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -365,7 +771,7 @@ fun TeamWorkspaceScreen(
                         }
                         OutlinedButton(
                             onClick = onSignOut,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.testTag("sign_out_button"),
                         ) {
                             Icon(
@@ -488,4 +894,73 @@ fun TeamWorkspaceScreen(
             },
         )
     }
+
+    if (memberPendingRemoval != null && activeWorkspace != null) {
+        val targetUid = memberPendingRemoval!!
+        val memberName = activeWorkspace.memberDisplayName(targetUid)
+        AlertDialog(
+            onDismissRequest = { if (!isMutating) memberPendingRemoval = null },
+            title = { Text("Remove Team Member?") },
+            text = {
+                Text(
+                    "Remove $memberName from \"${activeWorkspace.name}\"? Their device will immediately lose access to this workspace unless re-invited.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onRemoveMember(targetUid) { memberPendingRemoval = null }
+                    },
+                    enabled = !isMutating,
+                    colors = ButtonDefaults.buttonColors(containerColor = semantic.overageFg),
+                    modifier = Modifier.testTag("confirm_remove_member_button"),
+                ) {
+                    Text(if (isMutating) "Removing…" else "Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { memberPendingRemoval = null }, enabled = !isMutating) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showLeaveConfirm && activeWorkspace != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isMutating) showLeaveConfirm = false },
+            title = { Text("Leave Workspace?") },
+            text = {
+                Text("Leave \"${activeWorkspace.name}\"? You can rejoin later using an invite code from the Admin.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLeaveWorkspace { showLeaveConfirm = false }
+                    },
+                    enabled = !isMutating,
+                    colors = ButtonDefaults.buttonColors(containerColor = semantic.overageFg),
+                ) {
+                    Text(if (isMutating) "Leaving…" else "Leave")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveConfirm = false }, enabled = !isMutating) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+private fun modulePermissionMeta(moduleKey: String): Pair<String, String> = when (moduleKey) {
+    "STOCK_COUNT" -> "Physical Stock Count" to "Live counting table, carton & batch entry"
+    "BATCHES" -> "Batches & Expiry" to "Lot numbers, received dates & expiry ledger"
+    "TEAM_CHAT" -> "Team Chat" to "Shop-floor messaging & SKU alerts"
+    "INVENTORY" -> "Inventory Master" to "Read-only catalog & full item specs"
+    "COUNT_HISTORY" -> "Count History" to "Immutable audit snapshots & variance log"
+    "WAREHOUSES" -> "Warehouses (Depot)" to "Warehouse directory & depot totals"
+    else -> moduleKey to "Module access"
 }

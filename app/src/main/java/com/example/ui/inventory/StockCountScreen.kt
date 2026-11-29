@@ -2,6 +2,8 @@ package com.example.ui.inventory
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,9 +29,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Science
@@ -58,7 +62,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,34 +71,36 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.AbcPriorityClass
 import com.example.data.model.CountVarianceStatus
 import com.example.data.model.InventoryItem
 import com.example.data.model.LocationCountBreakdown
 import com.example.data.model.StockBatch
 import com.example.data.model.Warehouse
-import com.example.ui.theme.AmberShortage
-import com.example.ui.theme.AmberShortageSoft
-import com.example.ui.theme.CrimsonAlert
-import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.DisplayDensity
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSync
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDisplayDensity
-import com.example.ui.theme.SlateCobalt
-import com.example.ui.theme.SlateMist
+import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.tabularMono
 import com.example.util.ErpItemColumn
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import com.example.util.QuantityAndSortUtils.formatQty
-import com.example.util.QuantityAndSortUtils.formatSignedQty
+import com.example.util.QuantityAndSortUtils.formatSignedDisplayQty
 import com.example.util.QuantityAndSortUtils.isZeroQty
+import com.example.util.QuantityAndSortUtils.mergeFacilityLocations
 import com.example.util.QuantityAndSortUtils.parseDecimalOrNull
 import com.example.util.QuantityAndSortUtils.roundQty3
 import com.example.util.QuantityAndSortUtils.sanitizeDecimalInput
@@ -103,14 +108,17 @@ import com.example.util.TableColumnPreferences
 import com.example.util.TableColumnScope
 
 @Composable
-fun varianceColors(status: CountVarianceStatus): Pair<Color, Color> = when (status) {
-    CountVarianceStatus.MATCH -> EmeraldSoft to EmeraldSync
-    CountVarianceStatus.SHORTAGE -> AmberShortageSoft to AmberShortage
-    CountVarianceStatus.OVERAGE -> CrimsonSoft to CrimsonAlert
-    CountVarianceStatus.UNCOUNTED -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+fun varianceColors(status: CountVarianceStatus): Pair<Color, Color> {
+    val semantic = LocalErpSemanticColors.current
+    return when (status) {
+        CountVarianceStatus.MATCH -> semantic.matchBg to semantic.matchFg
+        CountVarianceStatus.SHORTAGE -> semantic.shortBg to semantic.shortFg
+        CountVarianceStatus.OVERAGE -> semantic.overageBg to semantic.overageFg
+        CountVarianceStatus.UNCOUNTED -> semantic.pendingBg to semantic.pendingFg
+    }
 }
 
-fun formatSignedVariance(variance: Double?): String = formatSignedQty(variance)
+fun formatSignedVariance(variance: Double?): String = formatSignedDisplayQty(variance)
 
 @Composable
 fun VarianceStatusPill(
@@ -134,7 +142,7 @@ fun VarianceStatusPill(
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.tabularMono(),
             color = fg,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -236,15 +244,21 @@ fun StockCountScreen(
             is UiState.Success -> {
                 val model = uiState.data
                 val displayDensity = LocalDisplayDensity.current
-                val isCompact = displayDensity == DisplayDensity.COMPACT
-                val horizontalPad = if (isCompact) 8.dp else 12.dp
-                val sectionGap = if (isCompact) 6.dp else 8.dp
+                val semantic = LocalErpSemanticColors.current
+                val horizontalPad = 8.dp
+                val sectionGap = 8.dp
                 val tableScrollState = rememberScrollState()
 
                 var localSearchQuery by remember { mutableStateOf(model.searchQuery) }
+                var previousModelSearchQuery by remember { mutableStateOf(model.searchQuery) }
                 LaunchedEffect(model.searchQuery) {
-                    if (localSearchQuery != model.searchQuery) {
-                        localSearchQuery = model.searchQuery
+                    if (model.searchQuery != previousModelSearchQuery) {
+                        previousModelSearchQuery = model.searchQuery
+                        if (model.searchQuery.isEmpty() && localSearchQuery.isNotEmpty()) {
+                            localSearchQuery = ""
+                        } else if (model.searchQuery.isNotEmpty() && localSearchQuery.isEmpty()) {
+                            localSearchQuery = model.searchQuery
+                        }
                     }
                 }
 
@@ -256,32 +270,34 @@ fun StockCountScreen(
                         .widthIn(max = 960.dp)
                         .fillMaxSize(),
                 ) {
-                    val tableMetrics = computeErpTableMetrics(
+                    val tableMetrics = rememberFittedErpTableMetrics(
+                        items = displayedItems,
                         availableWidth = (maxWidth - (horizontalPad * 2)).coerceAtLeast(240.dp),
                         density = displayDensity,
                         selectionMode = false,
                         showQuickCountAction = true,
                         visibleColumns = visibleColumns,
+                        blindCountMode = model.blindCountMode,
                     )
 
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 6.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.Top,
                     ) {
                         item(key = "count_summary_card", contentType = "summary_card") {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = sectionGap)
                                     .testTag("stock_count_summary_card"),
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(if (isCompact) 8.dp else 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp),
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -297,12 +313,12 @@ fun StockCountScreen(
                                             )
                                             Text(
                                                 text = "${model.countedSkus} of ${model.totalSkus} SKUs counted",
-                                                style = MaterialTheme.typography.titleMedium,
+                                                style = MaterialTheme.typography.titleMedium.tabularMono(),
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
                                         Surface(
-                                            color = if (model.isSessionLocked) CrimsonSoft else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                            color = if (model.isSessionLocked) semantic.overageBg else semantic.infoBg,
                                             shape = RoundedCornerShape(8.dp),
                                         ) {
                                             Row(
@@ -314,7 +330,7 @@ fun StockCountScreen(
                                                     Icon(
                                                         imageVector = Icons.Rounded.Lock,
                                                         contentDescription = null,
-                                                        tint = CrimsonAlert,
+                                                        tint = semantic.overageFg,
                                                         modifier = Modifier.size(12.dp),
                                                     )
                                                 }
@@ -322,7 +338,7 @@ fun StockCountScreen(
                                                     text = if (model.isSessionLocked) "Locked" else model.activeSessionTitle,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (model.isSessionLocked) CrimsonAlert else MaterialTheme.colorScheme.primary,
+                                                    color = if (model.isSessionLocked) semantic.overageFg else semantic.infoFg,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -337,7 +353,7 @@ fun StockCountScreen(
                                     }
                                     LinearProgressIndicator(
                                         progress = { progress },
-                                        color = EmeraldSync,
+                                        color = semantic.matchFg,
                                         trackColor = MaterialTheme.colorScheme.surfaceVariant,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -352,29 +368,29 @@ fun StockCountScreen(
                                         AuditStatMiniChip(
                                             label = "Match (0)",
                                             count = model.matchedSkus,
-                                            bg = EmeraldSoft,
-                                            fg = EmeraldSync,
+                                            bg = semantic.matchBg,
+                                            fg = semantic.matchFg,
                                             modifier = Modifier.weight(1f),
                                         )
                                         AuditStatMiniChip(
                                             label = "Short (-)",
                                             count = model.shortageSkus,
-                                            bg = AmberShortageSoft,
-                                            fg = AmberShortage,
+                                            bg = semantic.shortBg,
+                                            fg = semantic.shortFg,
                                             modifier = Modifier.weight(1f),
                                         )
                                         AuditStatMiniChip(
                                             label = "Extra (+)",
                                             count = model.overageSkus,
-                                            bg = CrimsonSoft,
-                                            fg = CrimsonAlert,
+                                            bg = semantic.overageBg,
+                                            fg = semantic.overageFg,
                                             modifier = Modifier.weight(1f),
                                         )
                                         AuditStatMiniChip(
                                             label = "Pending",
                                             count = model.uncountedSkus,
-                                            bg = MaterialTheme.colorScheme.surfaceVariant,
-                                            fg = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            bg = semantic.pendingBg,
+                                            fg = semantic.pendingFg,
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
@@ -382,38 +398,47 @@ fun StockCountScreen(
                                     val maskSummaryBalances = model.blindCountMode && model.uncountedSkus > 0
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
                                             text = if (maskSummaryBalances) {
-                                                "ERP Closing: Hidden (Blind)"
+                                                "ERP: Hidden (Blind)"
                                             } else {
-                                                "ERP Closing: ${formatQty(model.totalSystemUnits)}u"
+                                                "ERP: ${formatDisplayQty(model.totalSystemUnits)}"
                                             },
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp).tabularMono(),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            modifier = Modifier.weight(1f),
                                         )
                                         Text(
-                                            text = "Physical: ${formatQty(model.totalCountedUnits)}u",
-                                            style = MaterialTheme.typography.bodySmall,
+                                            text = "Phys: ${formatDisplayQty(model.totalCountedUnits)}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp).tabularMono(),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            modifier = Modifier.weight(1f),
                                         )
                                         val netColor = when {
-                                            maskSummaryBalances -> SlateCobalt
+                                            maskSummaryBalances -> semantic.infoFg
                                             model.countedSkus == 0 -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            isZeroQty(model.netVariance) -> EmeraldSync
-                                            model.netVariance < 0.0 -> AmberShortage
-                                            else -> CrimsonAlert
+                                            isZeroQty(model.netVariance) -> semantic.matchFg
+                                            model.netVariance < 0.0 -> semantic.shortFg
+                                            else -> semantic.overageFg
                                         }
                                         Text(
                                             text = when {
-                                                maskSummaryBalances -> "Net Var: Blind"
-                                                model.countedSkus == 0 -> "Net Var: —"
-                                                else -> "Net Var: ${formatSignedVariance(model.netVariance)}"
+                                                maskSummaryBalances -> "Net: Blind"
+                                                model.countedSkus == 0 -> "Net: —"
+                                                else -> "Net: ${formatSignedVariance(model.netVariance)}"
                                             },
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp).tabularMono(),
                                             fontWeight = FontWeight.Bold,
                                             color = netColor,
+                                            textAlign = TextAlign.End,
+                                            maxLines = 2,
+                                            modifier = Modifier.weight(1f),
                                         )
                                     }
                                 }
@@ -444,43 +469,21 @@ fun StockCountScreen(
                                 quickStatusTestTagPrefix = "count_filter",
                                 onOpenFilterSheet = { showFilterSheet = true },
                                 onQuickStatusSelect = onQuickStatusSelect,
-                                onClearAllFilters = onClearFilters,
+                                onClearAllFilters = {
+                                    localSearchQuery = ""
+                                    onClearFilters()
+                                },
                                 modifier = Modifier.padding(bottom = sectionGap),
                             )
                         }
 
                         if (model.allItems.isEmpty()) {
                             item(key = "count_empty", contentType = "empty_state") {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(20.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.FactCheck,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(40.dp),
-                                        )
-                                        Text(
-                                            text = "No inventory items synced yet",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                        Text(
-                                            text = "Master SKUs and ERP Closing Balances are synced automatically from your desktop Access database (sync.py).",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
-                                }
+                                ErpEmptyState(
+                                    icon = Icons.AutoMirrored.Rounded.FactCheck,
+                                    title = "No inventory items synced yet",
+                                    subtitle = "Master SKUs and ERP Closing Balances are synced automatically from your desktop Access database (sync.py).",
+                                )
                             }
                         } else {
                             stickyHeader(key = "count_table_header", contentType = "table_header") {
@@ -508,62 +511,30 @@ fun StockCountScreen(
 
                             if (displayedItems.isEmpty()) {
                                 item(key = "count_empty_filtered", contentType = "empty_state") {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surface,
-                                        shape = RoundedCornerShape(20.dp),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 12.dp),
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(24.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.FactCheck,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(36.dp),
-                                            )
-                                            Text(
-                                                text = if (localSearchQuery.isNotBlank()) {
-                                                    "No items match \"${localSearchQuery.trim()}\""
-                                                } else {
-                                                    "No items match this count filter"
-                                                },
-                                                style = MaterialTheme.typography.titleMedium,
-                                                textAlign = TextAlign.Center,
-                                            )
-                                            Text(
-                                                text = "Search by SKU code or item name, or reset active status/warehouse filters.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                textAlign = TextAlign.Center,
-                                            )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                if (localSearchQuery.isNotBlank()) {
-                                                    OutlinedButton(
-                                                        onClick = {
-                                                            localSearchQuery = ""
-                                                            onSearchChange("")
-                                                        },
-                                                    ) {
-                                                        Text("Clear Search")
-                                                    }
-                                                }
-                                                TextButton(
-                                                    onClick = {
-                                                        localSearchQuery = ""
-                                                        onClearFilters()
-                                                    },
-                                                ) {
-                                                    Text("Reset Filters")
-                                                }
+                                    ErpEmptyState(
+                                        icon = Icons.AutoMirrored.Rounded.FactCheck,
+                                        title = if (localSearchQuery.isNotBlank()) {
+                                            "No items match \"${localSearchQuery.trim()}\""
+                                        } else {
+                                            "No items match this count filter"
+                                        },
+                                        subtitle = "Search by SKU code or item name, or reset active status/warehouse filters.",
+                                        actionLabel = "Reset Filters",
+                                        onAction = {
+                                            localSearchQuery = ""
+                                            onClearFilters()
+                                        },
+                                        secondaryActionLabel = if (localSearchQuery.isNotBlank()) "Clear Search" else null,
+                                        onSecondaryAction = if (localSearchQuery.isNotBlank()) {
+                                            {
+                                                localSearchQuery = ""
+                                                onSearchChange("")
                                             }
-                                        }
-                                    }
+                                        } else {
+                                            null
+                                        },
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    )
                                 }
                             } else {
                                 itemsIndexed(
@@ -571,6 +542,9 @@ fun StockCountScreen(
                                     key = { _, item -> item.id },
                                     contentType = { _, _ -> "erp_row" },
                                 ) { index, item ->
+                                    val onItemClick = remember(item.id) {
+                                        { countingItemId = item.id }
+                                    }
                                     ErpDataTableRow(
                                         item = item,
                                         rowIndex = index,
@@ -583,8 +557,8 @@ fun StockCountScreen(
                                         blindCountMode = model.blindCountMode,
                                         rowTestTag = "stock_count_card_${item.id}",
                                         quickCountTestTag = "row_quick_count_${item.id}",
-                                        onClick = { countingItemId = item.id },
-                                        onQuickCountClick = { countingItemId = item.id },
+                                        onClick = onItemClick,
+                                        onQuickCountClick = onItemClick,
                                     )
                                 }
                             }
@@ -707,7 +681,7 @@ private fun AuditStatMiniChip(
     val isCompact = LocalDisplayDensity.current == DisplayDensity.COMPACT
     Surface(
         color = bg,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = modifier,
     ) {
         Column(
@@ -716,7 +690,7 @@ private fun AuditStatMiniChip(
         ) {
             Text(
                 text = count.toString(),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.tabularMono(),
                 fontWeight = FontWeight.Bold,
                 color = fg,
             )
@@ -731,18 +705,17 @@ private fun AuditStatMiniChip(
 }
 
 internal enum class SheetCountingMode(val label: String) {
-    NORMAL("Normal Count"),
-    BATCH_LOT("Batch / Lot System"),
     LOCATION_WISE("Location-Wise System"),
+    BATCH_LOT("Batch / Lot System"),
 }
 
 internal fun resolveSmartCountingMode(
     hasBatches: Boolean,
-    hasLocations: Boolean,
-): SheetCountingMode = when {
-    hasBatches -> SheetCountingMode.BATCH_LOT
-    hasLocations -> SheetCountingMode.LOCATION_WISE
-    else -> SheetCountingMode.NORMAL
+    hasLocations: Boolean = false,
+): SheetCountingMode = if (hasBatches) {
+    SheetCountingMode.BATCH_LOT
+} else {
+    SheetCountingMode.LOCATION_WISE
 }
 
 private data class LocationDraftRow(
@@ -752,8 +725,6 @@ private data class LocationDraftRow(
     val warehouseId: String,
     val warehouseName: String,
     val packageSummary: String = "",
-    val showCalculator: Boolean = true,
-    val calcClearSignal: Int = 0,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -809,13 +780,13 @@ fun StockCountSheet(
         mutableStateOf(if (item.isCounted) formatQty(item.effectiveDamagedCountQty ?: 0.0) else "0")
     }
     var justSavedReveal by remember(item.id) { mutableStateOf(false) }
-    var normalPackageSummary by remember(item.id) { mutableStateOf(item.packageSummary) }
-    var normalCalcClearSignal by remember(item.id) { mutableIntStateOf(0) }
-    var notesText by remember(item.id) { mutableStateOf("") }
+    var notesText by remember(item.id) { mutableStateOf(item.countNotes) }
     var autoSumBatches by remember(item.id) { mutableStateOf(true) }
     var showBatchDialog by remember { mutableStateOf(false) }
     var editingBatch by remember { mutableStateOf<StockBatch?>(null) }
     var deletingBatch by remember { mutableStateOf<StockBatch?>(null) }
+    var showLocationDialog by remember { mutableStateOf(false) }
+    var editingLocationRow by remember { mutableStateOf<LocationDraftRow?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var nextLocationKey by remember(item.id) { mutableIntStateOf(item.locationCounts.size + 1) }
     val locationRows = remember(item.id) {
@@ -829,7 +800,6 @@ fun StockCountSheet(
                         warehouseId = loc.warehouseId,
                         warehouseName = loc.warehouseName,
                         packageSummary = loc.packageSummary,
-                        showCalculator = false,
                     )
                 )
             }
@@ -839,7 +809,7 @@ fun StockCountSheet(
     val locationTotal by remember(item.id) {
         derivedStateOf { roundQty3(locationRows.sumOf { parseDecimalOrNull(it.quantityText) ?: 0.0 }) }
     }
-    val warehouseTotals = remember(batches, item.warehouseName, item.uom) {
+    val warehouseTotals = remember(batches, item.warehouseName) {
         batches.groupBy { it.warehouseName.ifBlank { item.warehouseName.ifBlank { "Unassigned" } } }
             .entries
             .map { (wh, lots) ->
@@ -848,10 +818,13 @@ fun StockCountSheet(
             .sortedByDescending { it.second }
     }
 
-    LaunchedEffect(item.physicalCountQty, item.goodCountQty, item.damagedCountQty) {
+    LaunchedEffect(item.physicalCountQty, item.goodCountQty, item.damagedCountQty, item.countNotes) {
         if (item.physicalCountQty != null && !justSavedReveal) {
             goodText = item.effectiveGoodCountQty?.let { formatQty(it) }.orEmpty()
             damagedText = formatQty(item.effectiveDamagedCountQty ?: 0.0)
+            if (notesText.isBlank() && item.countNotes.isNotBlank()) {
+                notesText = item.countNotes
+            }
         }
     }
 
@@ -873,7 +846,11 @@ fun StockCountSheet(
         } else {
             enteredQty
         }
-        else -> enteredQty
+        SheetCountingMode.BATCH_LOT -> if (batches.isNotEmpty() && autoSumBatches) {
+            batchTotal
+        } else {
+            enteredQty
+        }
     }
     val liveVariance = activeEffectiveQty?.let { roundQty3(it - item.inStockQty) }
     val liveStatus = when {
@@ -890,6 +867,12 @@ fun StockCountSheet(
     }
 
     val isCompactSheet = LocalDisplayDensity.current == DisplayDensity.COMPACT
+    val semantic = LocalErpSemanticColors.current
+    val haptics = LocalHapticFeedback.current
+    val sheetHPad = if (isCompactSheet) 12.dp else 16.dp
+    val actionHeight = if (isCompactSheet) 40.dp else 44.dp
+    val resolvedUom = item.uom.ifBlank { "pcs" }
+
     ModalBottomSheet(
         onDismissRequest = { if (!isSaving) onDismiss() },
         containerColor = MaterialTheme.colorScheme.surface,
@@ -897,984 +880,639 @@ fun StockCountSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = if (isCompactSheet) 12.dp else 18.dp)
-                .padding(bottom = if (isCompactSheet) 20.dp else 26.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isCompactSheet) 8.dp else 12.dp),
+                .heightIn(max = 680.dp),
         ) {
-            // Compact Title Bar (SKU + Item Name + UOM + ERP Closing Balance unless Blind Count Mode)
-            val resolvedUom = item.uom.ifBlank { "pcs" }
-            Row(
+            // 1. Pinned Top Header: Compact Title Bar, Counting Mode Dropdown & Single-Row Reconciliation Strip
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("stock_count_sheet_title_bar"),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = sheetHPad)
+                    .padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
-                            shape = RoundedCornerShape(6.dp),
-                        ) {
-                            Text(
-                                text = item.sku.ifBlank { "—" },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(6.dp),
-                        ) {
-                            Text(
-                                text = resolvedUom,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                if (hideSystemFigures) {
-                    Surface(
-                        color = SlateMist,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("blind_mode_active_banner"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.VisibilityOff,
-                                contentDescription = "Blind Count Mode",
-                                tint = SlateCobalt,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = "Blind Mode",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = SlateCobalt,
-                            )
-                        }
-                    }
-                } else {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("sheet_erp_closing_badge"),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.End,
-                        ) {
-                            Text(
-                                text = "ERP Bal.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = "${formatQty(item.inStockQty)} $resolvedUom",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (isSessionLocked) {
-                Surface(
-                    color = CrimsonSoft,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, CrimsonAlert.copy(alpha = 0.45f)),
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("sheet_session_locked_banner"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = "Session locked",
-                            tint = CrimsonAlert,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Column {
-                            Text(
-                                text = "SESSION LOCKED · $activeSessionTitle",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = CrimsonAlert,
-                            )
-                            Text(
-                                text = "Physical counts are finalized and read-only. Unlock or start a new session to edit.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CrimsonAlert,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (justSavedReveal) {
-                Surface(
-                    color = varBg,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, varFg.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("blind_reconciliation_reveal_card"),
+                        .testTag("stock_count_sheet_title_bar"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text(
+                                    text = item.sku.ifBlank { "—" },
+                                    style = MaterialTheme.typography.labelSmall.tabularMono(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text(
+                                    text = resolvedUom,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = item.name,
+                            style = if (isCompactSheet) {
+                                MaterialTheme.typography.titleSmall
+                            } else {
+                                MaterialTheme.typography.titleMedium
+                            },
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (hideSystemFigures) {
+                        Surface(
+                            color = semantic.infoBg,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.testTag("blind_mode_active_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VisibilityOff,
+                                    contentDescription = "Blind Count Mode",
+                                    tint = semantic.infoFg,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "Blind Mode",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = semantic.infoFg,
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.testTag("sheet_erp_closing_badge"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalAlignment = Alignment.End,
+                            ) {
+                                Text(
+                                    text = "ERP Bal.",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "${formatDisplayQty(item.inStockQty)} $resolvedUom",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp).tabularMono(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Counting Mode Dropdown (Location-Wise System & Batch / Lot System)
+                val countingModeOptions = remember(batches.size, locationRows.size) {
+                    SheetCountingMode.entries.map { mode ->
+                        val subtitle = when (mode) {
+                            SheetCountingMode.LOCATION_WISE -> "Split counts by warehouse & rack (${locationRows.size} rows)"
+                            SheetCountingMode.BATCH_LOT -> "Track batch lots & expiry dates (${batches.size} lots)"
+                        }
+                        DropdownOption(value = mode, label = mode.label, subtitle = subtitle)
+                    }
+                }
+                SearchableDropdownField(
+                    label = "Counting Mode",
+                    selectedLabel = countingMode.label,
+                    options = countingModeOptions,
+                    selectedValue = countingMode,
+                    onSelect = { countingMode = it },
+                    enableSearch = false,
+                    fieldTestTag = "stock_count_mode_dropdown",
+                )
+
+                // Single-Row Live Reconciliation Strip
+                SheetLiveReconciliationStrip(
+                    erpClosing = item.inStockQty,
+                    totalCounted = activeEffectiveQty,
+                    liveVariance = liveVariance,
+                    liveStatus = liveStatus,
+                    uom = resolvedUom,
+                    hideSystemFigures = hideSystemFigures,
+                    varBg = varBg,
+                    varFg = varFg,
+                )
+
+                if (isSessionLocked) {
+                    Surface(
+                        color = semantic.overageBg,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, semantic.overageFg.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sheet_session_locked_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Session locked",
+                                tint = semantic.overageFg,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "LOCKED · $activeSessionTitle (Read-only)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = semantic.overageFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+
+            // 2. Scrollable Middle Body
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = sheetHPad, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (justSavedReveal) {
+                    Surface(
+                        color = varBg,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, varFg.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("blind_reconciliation_reveal_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "COUNT SAVED · RECONCILIATION REVEALED",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = varFg,
+                                )
+                                VarianceStatusPill(
+                                    status = liveStatus,
+                                    variance = liveVariance,
+                                    uom = item.uom,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "ERP Closing",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = varFg.copy(alpha = 0.8f),
+                                    )
+                                    Text(
+                                        text = "${formatDisplayQty(item.inStockQty)} $resolvedUom",
+                                        style = MaterialTheme.typography.titleSmall.tabularMono(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = varFg,
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "Physical Count",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = varFg.copy(alpha = 0.8f),
+                                    )
+                                    Text(
+                                        text = "${formatDisplayQty(activeEffectiveQty ?: 0.0)} $resolvedUom",
+                                        style = MaterialTheme.typography.titleSmall.tabularMono(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = varFg,
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "Good / Damaged",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = varFg.copy(alpha = 0.8f),
+                                    )
+                                    Text(
+                                        text = "${formatDisplayQty(resolvedGoodQty)} / ${formatDisplayQty(resolvedDamagedQty)}",
+                                        style = MaterialTheme.typography.titleSmall.tabularMono(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = varFg,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                when (countingMode) {
+                    SheetCountingMode.BATCH_LOT -> {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "COUNT SAVED · RECONCILIATION REVEALED",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = varFg,
-                            )
-                            VarianceStatusPill(
-                                status = liveStatus,
-                                variance = liveVariance,
-                                uom = item.uom,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Science,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "BATCHES & LOTS (${batches.size})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "Lot sum across depots: ${formatDisplayQty(batchTotal)} $resolvedUom",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    editingBatch = null
+                                    showBatchDialog = true
+                                },
+                                enabled = !isSessionLocked && !isSaving,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("count_add_batch_button"),
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add Batch")
+                            }
                         }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column {
-                                Text(
-                                    text = "ERP Closing",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = varFg.copy(alpha = 0.8f),
-                                )
-                                Text(
-                                    text = "${formatQty(item.inStockQty)} ${item.uom}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = varFg,
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Physical Count",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = varFg.copy(alpha = 0.8f),
-                                )
-                                Text(
-                                    text = "${formatQty(activeEffectiveQty ?: 0.0)} ${item.uom}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = varFg,
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "Good / Damaged",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = varFg.copy(alpha = 0.8f),
-                                )
-                                Text(
-                                    text = "${formatQty(resolvedGoodQty)} / ${formatQty(resolvedDamagedQty)}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    color = varFg,
-                                )
-                            }
-                        }
-                        Button(
-                            onClick = onDismiss,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("blind_reveal_done_button"),
-                        ) {
-                            Text("Done & Close")
-                        }
-                    }
-                }
-            }
-
-            // Counting Mode Dropdown: shows ONLY the selected counting system
-            val countingModeOptions = remember(batches.size, locationRows.size) {
-                SheetCountingMode.entries.map { mode ->
-                    val subtitle = when (mode) {
-                        SheetCountingMode.NORMAL -> "Good / Damaged units + Package Calculator"
-                        SheetCountingMode.BATCH_LOT -> "Track batch lots & expiry dates (${batches.size} lots)"
-                        SheetCountingMode.LOCATION_WISE -> "Split counts by warehouse & rack (${locationRows.size} rows)"
-                    }
-                    DropdownOption(value = mode, label = mode.label, subtitle = subtitle)
-                }
-            }
-            SearchableDropdownField(
-                label = "Counting Mode",
-                selectedLabel = countingMode.label,
-                options = countingModeOptions,
-                selectedValue = countingMode,
-                onSelect = { countingMode = it },
-                enableSearch = false,
-                fieldTestTag = "stock_count_mode_dropdown",
-            )
-
-            when (countingMode) {
-                SheetCountingMode.NORMAL -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = goodText,
-                            onValueChange = { input ->
-                                sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let {
-                                    goodText = it
-                                    normalPackageSummary = ""
-                                    normalCalcClearSignal++
-                                }
-                            },
-                            enabled = !isSessionLocked && !isSaving,
-                            label = { Text("Good / Usable (${item.uom})") },
-                            placeholder = { Text("0.000") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier
-                                .weight(1.15f)
-                                .testTag("good_count_input"),
-                        )
-                        OutlinedTextField(
-                            value = damagedText,
-                            onValueChange = { input ->
-                                sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let {
-                                    damagedText = it
-                                }
-                            },
-                            enabled = !isSessionLocked && !isSaving,
-                            label = { Text("Damaged / Hold") },
-                            placeholder = { Text("0") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier
-                                .weight(0.95f)
-                                .testTag("damaged_count_input"),
-                        )
-                    }
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("total_physical_count_banner"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "TOTAL PHYSICAL COUNT (GOOD + DAMAGED)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    text = "Auto-sum batches -> Physical Count",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
                                 )
                                 Text(
-                                    text = if (enteredQty == null) {
-                                        "Enter Good or Damaged qty or calculate packages"
-                                    } else {
-                                        "${formatQty(resolvedGoodQty)} good + ${formatQty(resolvedDamagedQty)} damaged"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                                )
-                            }
-                            Text(
-                                text = enteredQty?.let { "${formatQty(it)} ${item.uom}" } ?: "—",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-
-                    if (!isSessionLocked) {
-                        PackageMultiplierCalculator(
-                            itemKey = "normal_${item.id}",
-                            itemUom = item.uom.ifBlank { "pcs" },
-                            defaultUnitsPerPkg = item.qtyOfPkg,
-                            existingSummary = item.packageSummary,
-                            compact = false,
-                            clearSignal = normalCalcClearSignal,
-                            testTagPrefix = "normal_pkg_calc",
-                            onCalculatedChange = { total, pkgSummary ->
-                                goodText = formatQty(total)
-                                normalPackageSummary = pkgSummary
-                            },
-                            onPackageSummaryCleared = {
-                                normalPackageSummary = ""
-                            },
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = notesText,
-                        onValueChange = { if (it.length <= 300) notesText = it },
-                        enabled = !isSessionLocked && !isSaving,
-                        label = { Text("Audit Notes (optional)") },
-                        placeholder = { Text("e.g., Floor recount verified by warehouse team") },
-                        maxLines = 2,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("count_notes_input"),
-                    )
-
-                    if (!isSessionLocked && (!hideSystemFigures || locationRows.isNotEmpty() || batches.isNotEmpty())) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (!hideSystemFigures) {
-                                AssistChip(
-                                    onClick = {
-                                        goodText = formatQty(item.inStockQty)
-                                        damagedText = "0"
-                                        normalPackageSummary = ""
-                                        normalCalcClearSignal++
-                                    },
-                                    label = { Text("Match Closing (${formatQty(item.inStockQty)})") },
-                                    modifier = Modifier.testTag("match_closing_chip"),
-                                )
-                            }
-                            if (locationRows.isNotEmpty()) {
-                                AssistChip(
-                                    onClick = {
-                                        goodText = formatQty(locationTotal)
-                                        normalPackageSummary = ""
-                                        normalCalcClearSignal++
-                                    },
-                                    label = { Text("Use Location Sum (${formatQty(locationTotal)})") },
-                                    modifier = Modifier.testTag("use_location_sum_button"),
-                                )
-                            }
-                            if (batches.isNotEmpty()) {
-                                AssistChip(
-                                    onClick = {
-                                        goodText = formatQty(batchTotal)
-                                        normalPackageSummary = ""
-                                        normalCalcClearSignal++
-                                    },
-                                    label = { Text("Use Batch Sum (${formatQty(batchTotal)})") },
-                                    modifier = Modifier.testTag("use_batch_sum_button"),
-                                )
-                            }
-                        }
-                    }
-
-                    if (!hideSystemFigures) {
-                        LiveVarianceBannerCard(
-                            liveStatus = liveStatus,
-                            liveVariance = liveVariance,
-                            uom = item.uom,
-                            varBg = varBg,
-                            varFg = varFg,
-                        )
-                    }
-
-                    CountSheetActionRow(
-                        item = item,
-                        isSessionLocked = isSessionLocked,
-                        isSaving = isSaving,
-                        canSave = enteredQty != null && !hasIncompleteLocation,
-                        onClear = { showClearConfirm = true },
-                        onDismiss = onDismiss,
-                        onSave = {
-                            val cleanedLocations = locationRows
-                                .filter { it.locationName.trim().isNotBlank() }
-                                .map { row ->
-                                    LocationCountBreakdown(
-                                        locationName = row.locationName.trim(),
-                                        warehouseId = row.warehouseId,
-                                        warehouseName = row.warehouseName,
-                                        quantity = parseDecimalOrNull(row.quantityText) ?: 0.0,
-                                        uom = item.uom.ifBlank { "pcs" },
-                                        packageSummary = row.packageSummary.trim(),
-                                    )
-                                }
-                            onSaveCount(
-                                enteredQty,
-                                if (enteredQty != null) resolvedGoodQty else null,
-                                if (enteredQty != null) resolvedDamagedQty else null,
-                                cleanedLocations,
-                                normalPackageSummary,
-                                notesText.trim(),
-                            ) {
-                                if (blindCountMode) {
-                                    justSavedReveal = true
-                                } else {
-                                    onDismiss()
-                                }
-                            }
-                        },
-                    )
-                }
-
-                SheetCountingMode.BATCH_LOT -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Science,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Column {
-                                Text(
-                                    text = "BATCHES & LOTS (${batches.size})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = "Lot sum across depots: ${formatQty(batchTotal)} ${item.uom}",
+                                    text = "Totals all warehouse lots into Physical Count & logs Count History automatically",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                editingBatch = null
-                                showBatchDialog = true
-                            },
-                            enabled = !isSessionLocked && !isSaving,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("count_add_batch_button"),
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add Batch")
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto-sum batches -> Physical Count",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = "Totals all warehouse lots into Physical Count & logs Count History automatically",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Switch(
+                                checked = autoSumBatches,
+                                enabled = !isSessionLocked && !isSaving,
+                                onCheckedChange = { autoSumBatches = it },
+                                modifier = Modifier.testTag("auto_sum_batches_switch"),
                             )
                         }
-                        Switch(
-                            checked = autoSumBatches,
-                            enabled = !isSessionLocked && !isSaving,
-                            onCheckedChange = { autoSumBatches = it },
-                            modifier = Modifier.testTag("auto_sum_batches_switch"),
-                        )
-                    }
 
-                    if (batches.isEmpty()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "No lots counted yet. Tap \"Add Batch\" to assign quantities across warehouses, batch numbers, and manufacture/expiry dates.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-                    } else {
-                        CompactItemBatchesTable(
-                            batches = batches,
-                            itemUom = item.uom,
-                            isReadOnly = isSessionLocked || isSaving,
-                            onEditBatch = { lot ->
-                                editingBatch = lot
-                                showBatchDialog = true
-                            },
-                            onDeleteBatch = { lot ->
-                                deletingBatch = lot
-                            },
-                        )
-                    }
-
-                    if (warehouseTotals.isNotEmpty()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                        if (batches.isEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                Text(
+                                    text = "No lots counted yet. Tap \"Add Batch\" to assign quantities across warehouses, batch numbers, and manufacture/expiry dates.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        } else {
+                            CompactItemBatchesTable(
+                                batches = batches,
+                                itemUom = resolvedUom,
+                                isReadOnly = isSessionLocked || isSaving,
+                                onEditBatch = { lot ->
+                                    editingBatch = lot
+                                    showBatchDialog = true
+                                },
+                                onDeleteBatch = { lot ->
+                                    deletingBatch = lot
+                                },
+                            )
+                        }
+
+                        if (warehouseTotals.isNotEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Warehouse,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Text(
-                                        text = "WAREHOUSE BREAKDOWN",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                warehouseTotals.forEach { (whName, whQty) ->
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text(
-                                            text = whName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Medium,
+                                        Icon(
+                                            imageVector = Icons.Rounded.Warehouse,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
                                         )
                                         Text(
-                                            text = "${formatQty(whQty)} ${item.uom}",
-                                            style = MaterialTheme.typography.bodySmall,
+                                            text = "WAREHOUSE BREAKDOWN",
+                                            style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.primary,
                                         )
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        enabled = !isSaving,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(42.dp),
-                    ) {
-                        Text("Done & Close")
-                    }
-                }
-
-                SheetCountingMode.LOCATION_WISE -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.LocationOn,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Column {
-                                Text(
-                                    text = "LOCATION-WISE COUNT (${locationRows.size})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = if (locationRows.isEmpty()) {
-                                        "Split count across multiple racks, zones, or bays"
-                                    } else {
-                                        "Location Sum: ${formatQty(locationTotal)} ${item.uom} -> Physical Count"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                locationRows.add(
-                                    LocationDraftRow(
-                                        key = nextLocationKey++,
-                                        locationName = "",
-                                        quantityText = "",
-                                        warehouseId = item.warehouseId,
-                                        warehouseName = item.warehouseName,
-                                        packageSummary = "",
-                                        showCalculator = true,
-                                    )
-                                )
-                            },
-                            enabled = !isSessionLocked && !isSaving,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("add_location_count_button"),
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add Location")
-                        }
-                    }
-
-                    if (locationRows.isEmpty()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "Tap \"Add Location\" to enter quantities per rack, bin, or depot with the package multiplier.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-                    } else {
-                        val warehouseDropdownOptions = remember(warehouses) {
-                            listOf(DropdownOption(value = "", label = "Unassigned Depot")) +
-                                warehouses.map { wh ->
-                                    DropdownOption(
-                                        value = wh.id,
-                                        label = "${wh.code} · ${wh.name}",
-                                        subtitle = wh.location,
-                                    )
-                                }
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            locationRows.forEachIndexed { idx, row ->
-                                key(row.key) {
-                                    val rowMissingName = row.locationName.isBlank() &&
-                                        (row.quantityText.isNotBlank() || row.warehouseId != item.warehouseId)
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(
-                                            width = 1.dp,
-                                            color = if (rowMissingName) {
-                                                MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
-                                            } else {
-                                                MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                                            },
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("location_row_$idx"),
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    warehouseTotals.forEach { (whName, whQty) ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                OutlinedTextField(
-                                                    value = row.locationName,
-                                                    onValueChange = { input ->
-                                                        if (input.length <= 60) {
-                                                            locationRows[idx] = locationRows[idx].copy(locationName = input)
-                                                        }
-                                                    },
-                                                    enabled = !isSessionLocked && !isSaving,
-                                                    isError = rowMissingName,
-                                                    supportingText = if (rowMissingName) {
-                                                        { Text("Enter rack/zone name or remove row") }
-                                                    } else {
-                                                        null
-                                                    },
-                                                    label = { Text("Location / Rack") },
-                                                    placeholder = { Text("e.g., Rack A1") },
-                                                    singleLine = true,
-                                                    modifier = Modifier
-                                                        .weight(1.25f)
-                                                        .testTag("location_name_input_$idx"),
-                                                )
-                                                OutlinedTextField(
-                                                    value = row.quantityText,
-                                                    onValueChange = { input ->
-                                                        sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
-                                                            val current = locationRows[idx]
-                                                            locationRows[idx] = current.copy(
-                                                                quantityText = clean,
-                                                                packageSummary = "",
-                                                                calcClearSignal = current.calcClearSignal + 1,
-                                                            )
-                                                            val newSum = roundQty3(
-                                                                locationRows.sumOf {
-                                                                    parseDecimalOrNull(it.quantityText) ?: 0.0
-                                                                }
-                                                            )
-                                                            goodText = formatQty(newSum)
-                                                            normalPackageSummary = ""
-                                                            normalCalcClearSignal++
-                                                        }
-                                                    },
-                                                    enabled = !isSessionLocked && !isSaving,
-                                                    label = { Text("Qty (${item.uom})") },
-                                                    placeholder = { Text("0.000") },
-                                                    singleLine = true,
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                                    modifier = Modifier
-                                                        .weight(0.9f)
-                                                        .testTag("location_qty_input_$idx"),
-                                                )
-                                                IconButton(
-                                                    onClick = {
-                                                        locationRows.removeAt(idx)
-                                                        if (locationRows.isNotEmpty()) {
-                                                            val newSum = roundQty3(
-                                                                locationRows.sumOf {
-                                                                    parseDecimalOrNull(it.quantityText) ?: 0.0
-                                                                }
-                                                            )
-                                                            goodText = formatQty(newSum)
-                                                            normalPackageSummary = ""
-                                                            normalCalcClearSignal++
-                                                        }
-                                                    },
-                                                    enabled = !isSessionLocked && !isSaving,
-                                                    modifier = Modifier.testTag("remove_location_row_$idx"),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.DeleteOutline,
-                                                        contentDescription = "Remove location",
-                                                        tint = MaterialTheme.colorScheme.error,
-                                                    )
-                                                }
-                                            }
-
-                                            if (warehouses.isNotEmpty()) {
-                                                val currentWhLabel = warehouses.firstOrNull { it.id == row.warehouseId }
-                                                    ?.let { "${it.code} · ${it.name}" }
-                                                    ?: row.warehouseName.ifBlank { "Unassigned Depot" }
-                                                SearchableDropdownField(
-                                                    label = "Warehouse / Depot",
-                                                    selectedLabel = currentWhLabel,
-                                                    options = warehouseDropdownOptions,
-                                                    selectedValue = row.warehouseId,
-                                                    onSelect = { chosenId ->
-                                                        val chosenWh = warehouses.firstOrNull { it.id == chosenId }
-                                                        locationRows[idx] = locationRows[idx].copy(
-                                                            warehouseId = chosenId,
-                                                            warehouseName = chosenWh?.name.orEmpty(),
-                                                        )
-                                                    },
-                                                    leadingIcon = Icons.Rounded.Warehouse,
-                                                    enabled = !isSessionLocked && !isSaving,
-                                                    enableSearch = warehouses.size > 4,
-                                                    fieldTestTag = "location_warehouse_dropdown_$idx",
-                                                )
-                                            }
-
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        val current = locationRows[idx]
-                                                        locationRows[idx] = current.copy(showCalculator = !current.showCalculator)
-                                                    },
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                                    modifier = Modifier.testTag("location_pkg_toggle_$idx"),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Calculate,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(
-                                                        text = if (row.showCalculator) "Hide Pkg Calc" else "Pkg Calc",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                    )
-                                                }
-                                            }
-
-                                            if (row.packageSummary.isNotBlank() && !row.showCalculator) {
-                                                Surface(
-                                                    color = EmeraldSoft,
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                ) {
-                                                    Text(
-                                                        text = row.packageSummary,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontFamily = JetBrainsMonoFontFamily,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = EmeraldSync,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                    )
-                                                }
-                                            }
-
-                                            if (row.showCalculator && !isSessionLocked) {
-                                                PackageMultiplierCalculator(
-                                                    itemKey = "loc_${item.id}_${row.key}",
-                                                    itemUom = item.uom.ifBlank { "pcs" },
-                                                    defaultUnitsPerPkg = item.qtyOfPkg,
-                                                    existingSummary = row.packageSummary,
-                                                    compact = true,
-                                                    clearSignal = row.calcClearSignal,
-                                                    maxSummaryLength = 160,
-                                                    testTagPrefix = "loc_pkg_calc_$idx",
-                                                    onCalculatedChange = { total, pkgSummary ->
-                                                        val current = locationRows[idx]
-                                                        locationRows[idx] = current.copy(
-                                                            quantityText = formatQty(total),
-                                                            packageSummary = pkgSummary,
-                                                        )
-                                                        val newSum = roundQty3(
-                                                            locationRows.sumOf {
-                                                                parseDecimalOrNull(it.quantityText) ?: 0.0
-                                                            }
-                                                        )
-                                                        goodText = formatQty(newSum)
-                                                        normalPackageSummary = ""
-                                                        normalCalcClearSignal++
-                                                    },
-                                                    onPackageSummaryCleared = {
-                                                        locationRows[idx] = locationRows[idx].copy(packageSummary = "")
-                                                    },
-                                                )
-                                            }
+                                            Text(
+                                                text = whName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                            Text(
+                                                text = "${formatDisplayQty(whQty)} $resolvedUom",
+                                                style = MaterialTheme.typography.bodySmall.tabularMono(),
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
                                         }
                                     }
                                 }
                             }
-                            if (hasIncompleteLocation) {
-                                Text(
-                                    text = "Name every location row that has a quantity or remove blank rows before saving.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
                         }
                     }
 
-                    OutlinedTextField(
-                        value = notesText,
-                        onValueChange = { if (it.length <= 300) notesText = it },
-                        enabled = !isSessionLocked && !isSaving,
-                        label = { Text("Audit Notes (optional)") },
-                        placeholder = { Text("e.g., Location breakdown verified") },
-                        maxLines = 2,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("count_notes_input"),
-                    )
-
-                    if (!hideSystemFigures) {
-                        LiveVarianceBannerCard(
-                            liveStatus = liveStatus,
-                            liveVariance = liveVariance,
-                            uom = item.uom,
-                            varBg = varBg,
-                            varFg = varFg,
-                        )
-                    }
-
-                    CountSheetActionRow(
-                        item = item,
-                        isSessionLocked = isSessionLocked,
-                        isSaving = isSaving,
-                        canSave = activeEffectiveQty != null && !hasIncompleteLocation,
-                        onClear = { showClearConfirm = true },
-                        onDismiss = onDismiss,
-                        onSave = {
-                            val cleanedLocations = locationRows
-                                .filter { it.locationName.trim().isNotBlank() }
-                                .map { row ->
-                                    LocationCountBreakdown(
-                                        locationName = row.locationName.trim(),
-                                        warehouseId = row.warehouseId,
-                                        warehouseName = row.warehouseName,
-                                        quantity = parseDecimalOrNull(row.quantityText) ?: 0.0,
-                                        uom = item.uom.ifBlank { "pcs" },
-                                        packageSummary = row.packageSummary.trim(),
+                    SheetCountingMode.LOCATION_WISE -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LocationOn,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "LOCATION-WISE COUNT (${locationRows.size})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = if (locationRows.isEmpty()) {
+                                            "Split count across racks, zones, or depots"
+                                        } else {
+                                            "Location sum: ${formatDisplayQty(locationTotal)} $resolvedUom"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                            val finalGoodQty = if (locationRows.isNotEmpty()) locationTotal else resolvedGoodQty
-                            val finalTotalQty = roundQty3(finalGoodQty + resolvedDamagedQty)
-                            onSaveCount(
-                                finalTotalQty,
-                                finalGoodQty,
-                                resolvedDamagedQty,
-                                cleanedLocations,
-                                normalPackageSummary,
-                                notesText.trim(),
-                            ) {
-                                if (blindCountMode) {
-                                    justSavedReveal = true
-                                } else {
-                                    onDismiss()
-                                }
                             }
-                        },
-                    )
+                            FilledTonalButton(
+                                onClick = {
+                                    editingLocationRow = null
+                                    showLocationDialog = true
+                                },
+                                enabled = !isSessionLocked && !isSaving,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("add_location_count_button"),
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add Location")
+                            }
+                        }
+
+                        if (locationRows.isEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "No rack/bin locations counted yet. Tap \"Add Location\" to enter quantities per rack, bin, or depot with the package multiplier.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        } else {
+                            CompactItemLocationsTable(
+                                locationRows = locationRows,
+                                itemUom = resolvedUom,
+                                isReadOnly = isSessionLocked || isSaving,
+                                onEditLocation = { row ->
+                                    editingLocationRow = row
+                                    showLocationDialog = true
+                                },
+                                onDeleteLocation = { idx ->
+                                    locationRows.removeAt(idx)
+                                    val newSum = roundQty3(
+                                        locationRows.sumOf { parseDecimalOrNull(it.quantityText) ?: 0.0 }
+                                    )
+                                    goodText = if (locationRows.isEmpty()) "" else formatQty(newSum)
+                                },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = damagedText,
+                                onValueChange = { input ->
+                                    sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let {
+                                        damagedText = it
+                                    }
+                                },
+                                enabled = !isSessionLocked && !isSaving,
+                                label = { Text("Damaged / Hold ($resolvedUom)") },
+                                placeholder = { Text("0") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier
+                                    .weight(0.95f)
+                                    .testTag("damaged_count_input"),
+                            )
+                            OutlinedTextField(
+                                value = notesText,
+                                onValueChange = { if (it.length <= 300) notesText = it },
+                                enabled = !isSessionLocked && !isSaving,
+                                label = { Text("Audit Notes (optional)") },
+                                placeholder = { Text("Location breakdown verified") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1.25f)
+                                    .testTag("count_notes_input"),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3. Pinned Sticky Bottom Action Bar
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = sheetHPad, vertical = if (isCompactSheet) 8.dp else 10.dp),
+                ) {
+                    when {
+                        justSavedReveal -> {
+                            Button(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(actionHeight)
+                                    .testTag("blind_reveal_done_button"),
+                            ) {
+                                Text("Done & Close")
+                            }
+                        }
+
+                        countingMode == SheetCountingMode.BATCH_LOT -> {
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                enabled = !isSaving,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(actionHeight),
+                            ) {
+                                Text("Done & Close")
+                            }
+                        }
+
+                        else -> {
+                            val canSaveCurrent = activeEffectiveQty != null && !hasIncompleteLocation
+                            CountSheetActionRow(
+                                item = item,
+                                isSessionLocked = isSessionLocked,
+                                isSaving = isSaving,
+                                canSave = canSaveCurrent,
+                                onClear = { showClearConfirm = true },
+                                onDismiss = onDismiss,
+                                onSave = {
+                                    val cleanedLocations = locationRows
+                                        .filter { it.locationName.trim().isNotBlank() }
+                                        .map { row ->
+                                            LocationCountBreakdown(
+                                                locationName = row.locationName.trim(),
+                                                warehouseId = row.warehouseId,
+                                                warehouseName = row.warehouseName,
+                                                quantity = parseDecimalOrNull(row.quantityText) ?: 0.0,
+                                                uom = resolvedUom,
+                                                packageSummary = row.packageSummary.trim(),
+                                            )
+                                        }
+                                    val finalGoodQty = if (locationRows.isNotEmpty()) {
+                                        locationTotal
+                                    } else {
+                                        resolvedGoodQty
+                                    }
+                                    val finalTotalQty = if (activeEffectiveQty != null) {
+                                        roundQty3(finalGoodQty + resolvedDamagedQty)
+                                    } else {
+                                        null
+                                    }
+                                    val combinedPkgSummary = cleanedLocations
+                                        .mapNotNull { loc ->
+                                            loc.packageSummary.takeIf { it.isNotBlank() }?.let { "${loc.locationName}: $it" }
+                                        }
+                                        .joinToString(" | ")
+                                        .take(300)
+                                    onSaveCount(
+                                        finalTotalQty,
+                                        if (finalTotalQty != null) finalGoodQty else null,
+                                        if (finalTotalQty != null) resolvedDamagedQty else null,
+                                        cleanedLocations,
+                                        combinedPkgSummary,
+                                        notesText.trim(),
+                                    ) {
+                                        if (blindCountMode) {
+                                            justSavedReveal = true
+                                        } else {
+                                            onDismiss()
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1890,6 +1528,7 @@ fun StockCountSheet(
             confirmButton = {
                 Button(
                     onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         showClearConfirm = false
                         onSaveCount(null, null, null, emptyList(), "", notesText.trim()) {
                             onDismiss()
@@ -1909,6 +1548,51 @@ fun StockCountSheet(
                 ) {
                     Text("Keep")
                 }
+            },
+        )
+    }
+
+    if (showLocationDialog) {
+        LocationFormDialog(
+            editingRow = editingLocationRow,
+            item = item,
+            warehouses = warehouses,
+            isSaving = isSaving,
+            onDismiss = {
+                showLocationDialog = false
+                editingLocationRow = null
+            },
+            onSave = { locationName, qty, warehouseId, warehouseName, pkgSummary ->
+                val targetEdit = editingLocationRow
+                if (targetEdit != null) {
+                    val idx = locationRows.indexOfFirst { it.key == targetEdit.key }
+                    if (idx >= 0) {
+                        locationRows[idx] = targetEdit.copy(
+                            locationName = locationName,
+                            quantityText = formatQty(qty),
+                            warehouseId = warehouseId,
+                            warehouseName = warehouseName,
+                            packageSummary = pkgSummary,
+                        )
+                    }
+                } else {
+                    locationRows.add(
+                        LocationDraftRow(
+                            key = nextLocationKey++,
+                            locationName = locationName,
+                            quantityText = formatQty(qty),
+                            warehouseId = warehouseId,
+                            warehouseName = warehouseName,
+                            packageSummary = pkgSummary,
+                        )
+                    )
+                }
+                val newSum = roundQty3(
+                    locationRows.sumOf { parseDecimalOrNull(it.quantityText) ?: 0.0 }
+                )
+                goodText = formatQty(newSum)
+                showLocationDialog = false
+                editingLocationRow = null
             },
         )
     }
@@ -1954,15 +1638,16 @@ fun StockCountSheet(
             text = {
                 Text(
                     if (autoSumBatches) {
-                        "Removes lot ${target.batchNumber} (${formatQty(target.quantity)} ${target.uom}) and recalculates Physical Count."
+                        "Removes lot ${target.batchNumber} (${formatDisplayQty(target.quantity)} ${target.uom}) and recalculates Physical Count."
                     } else {
-                        "Removes lot ${target.batchNumber} (${formatQty(target.quantity)} ${target.uom})."
+                        "Removes lot ${target.batchNumber} (${formatDisplayQty(target.quantity)} ${target.uom})."
                     },
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onDeleteBatch(target, autoSumBatches)
                         deletingBatch = null
                     },
@@ -1981,68 +1666,684 @@ fun StockCountSheet(
 }
 
 @Composable
-private fun LiveVarianceBannerCard(
-    liveStatus: CountVarianceStatus,
+private fun SheetLiveReconciliationStrip(
+    erpClosing: Double,
+    totalCounted: Double?,
     liveVariance: Double?,
+    liveStatus: CountVarianceStatus,
     uom: String,
+    hideSystemFigures: Boolean,
     varBg: Color,
     varFg: Color,
 ) {
-    Surface(
-        color = varBg,
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth(),
+    val semantic = LocalErpSemanticColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("sheet_live_reconciliation_strip"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.weight(1f),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = when (liveStatus) {
-                        CountVarianceStatus.MATCH -> Icons.Rounded.CheckCircle
-                        CountVarianceStatus.SHORTAGE, CountVarianceStatus.OVERAGE -> Icons.Rounded.WarningAmber
-                        CountVarianceStatus.UNCOUNTED -> Icons.AutoMirrored.Rounded.FactCheck
-                    },
-                    contentDescription = null,
-                    tint = varFg,
-                    modifier = Modifier.size(20.dp),
+            Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)) {
+                Text(
+                    text = "ERP CLOSING",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
                 )
-                Column {
+                Text(
+                    text = if (hideSystemFigures) "Hidden" else "${formatDisplayQty(erpClosing)} $uom",
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp, lineHeight = 13.sp).tabularMono(),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+            modifier = Modifier.weight(1f),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)) {
+                Text(
+                    text = "TOTAL COUNTED",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+                Text(
+                    text = totalCounted?.let { "${formatDisplayQty(it)} $uom" } ?: "—",
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp, lineHeight = 13.sp).tabularMono(),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Surface(
+            color = if (hideSystemFigures) semantic.infoBg else varBg,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (hideSystemFigures) semantic.infoFg.copy(alpha = 0.25f) else varFg.copy(alpha = 0.3f),
+            ),
+            modifier = Modifier.weight(0.95f),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)) {
+                Text(
+                    text = when {
+                        hideSystemFigures -> "VARIANCE"
+                        liveStatus == CountVarianceStatus.MATCH -> "MATCH"
+                        liveStatus == CountVarianceStatus.SHORTAGE -> "SHORT (-)"
+                        liveStatus == CountVarianceStatus.OVERAGE -> "EXTRA (+)"
+                        else -> "VARIANCE"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                    color = if (hideSystemFigures) semantic.infoFg else varFg,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                Text(
+                    text = if (hideSystemFigures) "Blind" else formatSignedVariance(liveVariance),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp, lineHeight = 13.sp).tabularMono(),
+                    fontWeight = FontWeight.Bold,
+                    color = if (hideSystemFigures) semantic.infoFg else varFg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactItemLocationsTable(
+    locationRows: List<LocationDraftRow>,
+    itemUom: String,
+    isReadOnly: Boolean,
+    onEditLocation: (LocationDraftRow) -> Unit,
+    onDeleteLocation: (Int) -> Unit,
+) {
+    val totalLocationSum = remember(locationRows.toList()) {
+        roundQty3(locationRows.sumOf { parseDecimalOrNull(it.quantityText) ?: 0.0 })
+    }
+    val horizontalScrollState = rememberScrollState()
+    val bodyScrollState = rememberScrollState()
+    val semantic = LocalErpSemanticColors.current
+    val textMeasurer = rememberTextMeasurer()
+    val composeDensity = LocalDensity.current
+    val typography = MaterialTheme.typography
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("sheet_locations_summary_table"),
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val availableWidth = maxWidth.coerceAtLeast(240.dp)
+            val rowsSnapshot = locationRows.toList()
+            val colMetrics = remember(rowsSnapshot, itemUom, availableWidth, composeDensity) {
+                val hPad = 16.dp
+                val colGap = 6.dp
+                val actWidth = 58.dp
+                val headerStyle = typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                val locStyle = typography.bodyMedium.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val qtyStyle = typography.labelMedium.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                ).tabularMono()
+
+                val locCandidate = longestVisualCandidate(
+                    rowsSnapshot.asSequence().map { it.locationName.ifBlank { "Unnamed" } },
+                    fallback = "C1",
+                )
+                val locWidth = measureFittedColumnDp(
+                    textMeasurer = textMeasurer,
+                    density = composeDensity,
+                    headerText = "LOC",
+                    headerStyle = headerStyle,
+                    contentCandidate = locCandidate,
+                    contentStyle = locStyle,
+                    extraPadding = 6.dp,
+                    minWidth = 36.dp,
+                    maxWidth = 108.dp,
+                )
+
+                val qtyCandidate = longestVisualCandidate(
+                    rowsSnapshot.asSequence().map { row ->
+                        val q = parseDecimalOrNull(row.quantityText) ?: 0.0
+                        "${formatDisplayQty(q)} $itemUom"
+                    },
+                    fallback = "0 $itemUom",
+                )
+                val qtyWidth = measureFittedColumnDp(
+                    textMeasurer = textMeasurer,
+                    density = composeDensity,
+                    headerText = "QTY",
+                    headerStyle = headerStyle,
+                    contentCandidate = qtyCandidate,
+                    contentStyle = qtyStyle,
+                    extraPadding = 6.dp,
+                    minWidth = 50.dp,
+                    maxWidth = 136.dp,
+                )
+
+                val fixedWidth = hPad + locWidth + colGap + colGap + qtyWidth + colGap + actWidth
+                val depotWidth = (availableWidth - fixedWidth).coerceAtLeast(136.dp)
+                val totalWidth = maxOf(availableWidth, fixedWidth + depotWidth)
+                Triple(locWidth, depotWidth, Pair(qtyWidth, totalWidth))
+            }
+            val locColWidth = colMetrics.first
+            val depotColWidth = colMetrics.second
+            val qtyColWidth = colMetrics.third.first
+            val totalTableWidth = colMetrics.third.second
+            val actColWidth = 58.dp
+            val useHorizontalScroll = totalTableWidth > availableWidth
+
+            val contentModifier = if (useHorizontalScroll) {
+                Modifier
+                    .horizontalScroll(horizontalScrollState)
+                    .width(totalTableWidth)
+            } else {
+                Modifier.fillMaxWidth()
+            }
+
+            Column(modifier = contentModifier) {
+                // Sticky 4-column header
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                        .testTag("sheet_locations_table_header"),
+                ) {
                     Text(
-                        text = when (liveStatus) {
-                            CountVarianceStatus.MATCH -> "MATCH (0)"
-                            CountVarianceStatus.SHORTAGE -> "SHORT / MINUS (-)"
-                            CountVarianceStatus.OVERAGE -> "EXTRA / PLUS (+)"
-                            CountVarianceStatus.UNCOUNTED -> "VARIANCE (COUNT - CLOSING)"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = varFg,
+                        text = "LOC",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        modifier = Modifier.width(locColWidth),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "DEPOT / PKG",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.width(depotColWidth),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "QTY",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        modifier = Modifier.width(qtyColWidth),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "ACT",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        modifier = Modifier.width(actColWidth),
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(bodyScrollState),
+                ) {
+                    locationRows.forEachIndexed { idx, row ->
+                        val rowBg = if (idx % 2 == 0) {
+                            MaterialTheme.colorScheme.surface
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                        val parsedQty = parseDecimalOrNull(row.quantityText) ?: 0.0
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .background(rowBg)
+                                .clickable(enabled = !isReadOnly) { onEditLocation(row) }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("location_row_$idx"),
+                        ) {
+                            Text(
+                                text = row.locationName.ifBlank { "Unnamed" },
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.width(locColWidth),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Column(
+                                modifier = Modifier.width(depotColWidth),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = row.warehouseName.ifBlank { "Unassigned" },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (row.packageSummary.isNotBlank()) {
+                                    Text(
+                                        text = row.packageSummary,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 13.5.sp,
+                                        ).tabularMono(),
+                                        color = semantic.matchFg,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${formatDisplayQty(parsedQty)} $itemUom",
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp).tabularMono(),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.End,
+                                softWrap = false,
+                                maxLines = 1,
+                                modifier = Modifier.width(qtyColWidth),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.width(actColWidth),
+                            ) {
+                                IconButton(
+                                    onClick = { onEditLocation(row) },
+                                    enabled = !isReadOnly,
+                                    modifier = Modifier
+                                        .size(29.dp)
+                                        .testTag("sheet_location_edit_${row.key}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Edit location ${row.locationName}",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteLocation(idx) },
+                                    enabled = !isReadOnly,
+                                    modifier = Modifier
+                                        .size(29.dp)
+                                        .testTag("remove_location_row_$idx"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Remove location ${row.locationName}",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (idx < locationRows.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                        .testTag("sheet_location_total_sum_footer"),
+                ) {
+                    Text(
+                        text = "TOTAL LOCATION SUM (${locationRows.size} ${if (locationRows.size == 1) "bin" else "bins"})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = when (liveStatus) {
-                            CountVarianceStatus.MATCH -> "Exact match with ERP closing balance"
-                            CountVarianceStatus.SHORTAGE -> "Short by ${formatQty(-(liveVariance ?: 0.0))} $uom vs Access closing"
-                            CountVarianceStatus.OVERAGE -> "Extra +${formatQty(liveVariance ?: 0.0)} $uom above Access closing"
-                            CountVarianceStatus.UNCOUNTED -> "Enter count or location quantities above"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = varFg,
+                        text = "${formatDisplayQty(totalLocationSum)} $itemUom",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp).tabularMono(),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
                     )
                 }
             }
-            Text(
-                text = formatSignedVariance(liveVariance),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = varFg,
-            )
+        }
+    }
+}
+
+@Composable
+private fun LocationFormDialog(
+    editingRow: LocationDraftRow?,
+    item: InventoryItem,
+    warehouses: List<Warehouse>,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (
+        locationName: String,
+        quantity: Double,
+        warehouseId: String,
+        warehouseName: String,
+        packageSummary: String,
+    ) -> Unit,
+) {
+    val resolvedUom = item.uom.ifBlank { "pcs" }
+    var locationName by remember(editingRow) { mutableStateOf(editingRow?.locationName.orEmpty()) }
+    var warehouseId by remember(editingRow) {
+        mutableStateOf(editingRow?.warehouseId ?: item.warehouseId)
+    }
+    var warehouseName by remember(editingRow) {
+        mutableStateOf(editingRow?.warehouseName ?: item.warehouseName)
+    }
+    var quantityText by remember(editingRow) { mutableStateOf(editingRow?.quantityText.orEmpty()) }
+    var packageSummary by remember(editingRow) { mutableStateOf(editingRow?.packageSummary.orEmpty()) }
+    var calcClearSignal by remember(editingRow) { mutableIntStateOf(0) }
+
+    val parsedQty = parseDecimalOrNull(quantityText)
+    val canSave = locationName.trim().isNotEmpty() && parsedQty != null && parsedQty >= 0.0 && !isSaving
+
+    val allowedLocations = remember(editingRow?.locationName) {
+        val current = editingRow?.locationName?.trim().orEmpty()
+        if (current.isNotEmpty()) {
+            mergeFacilityLocations(listOf(current))
+        } else {
+            mergeFacilityLocations(emptyList())
+        }
+    }
+    val locationDropdownOptions = remember(allowedLocations) {
+        allowedLocations.map { loc -> DropdownOption(value = loc, label = loc) }
+    }
+
+    val warehouseOptions = remember(warehouses) {
+        listOf(DropdownOption(value = "", label = "Unassigned Depot")) +
+            warehouses.map { wh ->
+                DropdownOption(
+                    value = wh.id,
+                    label = "${wh.code} · ${wh.name}",
+                    subtitle = wh.location,
+                )
+            }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 16.dp)
+                .widthIn(max = 560.dp)
+                .heightIn(max = 680.dp)
+                .testTag("location_form_dialog"),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Sticky Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier
+                                    .padding(6.dp)
+                                    .size(18.dp),
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = if (editingRow == null) "Add Location Count" else "Edit Location Count",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${item.sku} · ${item.name}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    IconButton(onClick = { if (!isSaving) onDismiss() }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close location dialog",
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+
+                // Scrollable Body
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Row 1: Predefined Location Dropdown (full width for clear text) + Warehouse / Depot
+                    SearchableDropdownField(
+                        label = "Location *",
+                        selectedLabel = locationName.ifBlank { "Select Location…" },
+                        options = locationDropdownOptions,
+                        selectedValue = locationName,
+                        onSelect = { chosen -> locationName = chosen },
+                        leadingIcon = Icons.Rounded.LocationOn,
+                        enableSearch = true,
+                        compact = false,
+                        searchPlaceholder = "Search Dock, Block, Rack…",
+                        fieldTestTag = "location_dialog_name_dropdown",
+                    )
+                    if (warehouses.isNotEmpty()) {
+                        val selectedWhLabel = warehouses.firstOrNull { it.id == warehouseId }
+                            ?.let { "${it.code} · ${it.name}" }
+                            ?: warehouseName.ifBlank { "Unassigned Depot" }
+                        SearchableDropdownField(
+                            label = "Warehouse / Depot",
+                            selectedLabel = selectedWhLabel,
+                            options = warehouseOptions,
+                            selectedValue = warehouseId,
+                            onSelect = { chosenId ->
+                                val chosen = warehouses.firstOrNull { it.id == chosenId }
+                                warehouseId = chosenId
+                                warehouseName = chosen?.name.orEmpty()
+                            },
+                            leadingIcon = Icons.Rounded.Warehouse,
+                            enableSearch = warehouses.size > 4,
+                            compact = false,
+                            fieldTestTag = "location_dialog_warehouse_dropdown",
+                        )
+                    }
+
+                    // Row 2: Package Multiplier Calculator (+ Add Line)
+                    PackageMultiplierCalculator(
+                        itemKey = "loc_dialog_${item.id}_${editingRow?.key ?: 0}",
+                        itemUom = resolvedUom,
+                        defaultUnitsPerPkg = item.qtyOfPkg,
+                        existingSummary = packageSummary,
+                        compact = true,
+                        clearSignal = calcClearSignal,
+                        maxSummaryLength = 160,
+                        testTagPrefix = "location_dialog_pkg_calc",
+                        onCalculatedChange = { total, pkgSummary ->
+                            quantityText = formatQty(total)
+                            packageSummary = pkgSummary
+                        },
+                        onPackageSummaryCleared = {
+                            packageSummary = ""
+                        },
+                    )
+
+                    // Row 3: Manual Qty + Location Total badge
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = quantityText,
+                            onValueChange = { input ->
+                                sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
+                                    quantityText = clean
+                                    packageSummary = ""
+                                    calcClearSignal++
+                                }
+                            },
+                            label = { Text("Location Qty ($resolvedUom) *") },
+                            placeholder = { Text("0.000") },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ).tabularMono(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .testTag("location_dialog_qty_input"),
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                            modifier = Modifier.weight(0.9f),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                horizontalAlignment = Alignment.End,
+                            ) {
+                                Text(
+                                    text = "LOCATION TOTAL",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "${formatDisplayQty(parsedQty ?: 0.0)} $resolvedUom",
+                                    style = MaterialTheme.typography.titleSmall.tabularMono(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Sticky Bottom Actions
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !isSaving,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp),
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            onSave(
+                                locationName.trim(),
+                                parsedQty ?: 0.0,
+                                warehouseId,
+                                warehouseName,
+                                packageSummary.trim(),
+                            )
+                        },
+                        enabled = canSave,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(42.dp)
+                            .testTag("location_dialog_save_button"),
+                    ) {
+                        Text(if (editingRow == null) "Add Location" else "Update Location")
+                    }
+                }
+            }
         }
     }
 }
@@ -2058,6 +2359,7 @@ private fun CountSheetActionRow(
     onSave: () -> Unit,
 ) {
     val actionHeight = if (LocalDisplayDensity.current == DisplayDensity.COMPACT) 40.dp else 44.dp
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2085,7 +2387,10 @@ private fun CountSheetActionRow(
         }
         if (!isSessionLocked) {
             Button(
-                onClick = onSave,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onSave()
+                },
                 enabled = !isSaving && canSave,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier

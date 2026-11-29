@@ -44,17 +44,6 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
         uom: String = "pcs",
         qtyOfPkg: Double = 1.0,
         inStockQty: Double = 0.0,
-        onHoldQty: Long = 0L,
-        orderedQty: Long = 0L,
-        committedQty: Long = 0L,
-        allocatedQty: Long = 0L,
-        backOrderQty: Long = 0L,
-        inTransitQty: Long = 0L,
-        damagedQty: Long = 0L,
-        blockedQty: Long = 0L,
-        safetyStockQty: Double = 5.0,
-        leadTimeDays: Long = 0L,
-        safetyStockDays: Long = 0L,
         notes: String = "",
         updatedByUid: String = auth.currentUser?.uid.orEmpty().ifBlank { "access_sync" },
         updatedByName: String = "AccessBridge",
@@ -81,17 +70,6 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
                 "uom": {"stringValue": "${esc(uom)}"},
                 "qtyOfPkg": {"doubleValue": $qtyOfPkg},
                 "inStockQty": {"doubleValue": $inStockQty},
-                "onHoldQty": {"integerValue": "$onHoldQty"},
-                "orderedQty": {"integerValue": "$orderedQty"},
-                "committedQty": {"integerValue": "$committedQty"},
-                "allocatedQty": {"integerValue": "$allocatedQty"},
-                "backOrderQty": {"integerValue": "$backOrderQty"},
-                "inTransitQty": {"integerValue": "$inTransitQty"},
-                "damagedQty": {"integerValue": "$damagedQty"},
-                "blockedQty": {"integerValue": "$blockedQty"},
-                "safetyStockQty": {"doubleValue": $safetyStockQty},
-                "leadTimeDays": {"integerValue": "$leadTimeDays"},
-                "safetyStockDays": {"integerValue": "$safetyStockDays"},
                 "notes": {"stringValue": "${esc(notes)}"},
                 "updatedByUid": {"stringValue": "${esc(updatedByUid)}"},
                 "updatedByName": {"stringValue": "${esc(updatedByName)}"}
@@ -226,14 +204,6 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
             uom = "pcs",
             qtyOfPkg = 4.0,
             inStockQty = 12.0,
-            onHoldQty = 1L,
-            orderedQty = 20L,
-            committedQty = 2L,
-            allocatedQty = 3L,
-            inTransitQty = 8L,
-            safetyStockQty = 5.0,
-            leadTimeDays = 14L,
-            safetyStockDays = 5L,
             notes = "Calibrated",
         )
 
@@ -254,7 +224,7 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
         val item = syncedItemSnap.data.first { it.id == itemId }
         assertEquals("Brushless DC", item.subCategory)
         assertEquals(4.0, item.qtyOfPkg, 0.0001)
-        assertEquals(14L, item.leadTimeDays)
+        assertEquals("Calibrated", item.notes)
 
         // Delete raw warehouse & fallback-reassign item to Main Warehouse
         val fallbackWh = warehousesAfterAdd.first { it.id != rawWhId }
@@ -291,7 +261,6 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
             uom = "rolls",
             qtyOfPkg = 36.0,
             inStockQty = 30.0,
-            safetyStockQty = 5.0,
         )
 
         signInTestUser("teammate_${UUID.randomUUID()}@test.com")
@@ -307,7 +276,7 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
         }
         val item = bobItems.data.first { it.id == itemId }
 
-        // Teammate saves physical count (keeps ERP Closing Balance 30 intact)
+        // Teammate saves physical count (keeps ERP Closing Balance 30 intact and persists countNotes)
         withTimeout(DEFAULT_TIMEOUT_MS) {
             bobRepo.savePhysicalCount(workspace.id, item, 35.0, notes = "Verified floor bin").getOrThrow()
         }
@@ -320,6 +289,7 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
         assertEquals(30.0, updated.inStockQty, 0.0001)
         assertEquals(35.0, updated.physicalCountQty ?: -1.0, 0.0001)
         assertEquals(5.0, updated.countVariance ?: -1.0, 0.0001)
+        assertEquals("Verified floor bin", updated.countNotes)
     }
 
     @Test
@@ -401,7 +371,6 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
             uom = "kg",
             qtyOfPkg = 25.0,
             inStockQty = 100.0,
-            safetyStockQty = 10.0,
         )
         seedAccessItem(
             workspaceId = workspace.id,
@@ -416,7 +385,6 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
             uom = "pcs",
             qtyOfPkg = 25.0,
             inStockQty = 80.0,
-            safetyStockQty = 20.0,
         )
 
         val itemsSnap = withTimeout(FLOW_TIMEOUT_MS) {
@@ -536,7 +504,6 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
             uom = "盒",
             qtyOfPkg = 100.0,
             inStockQty = 50.0,
-            safetyStockQty = 10.0,
             notes = "产线B常用料",
         )
 

@@ -71,6 +71,9 @@ data class Workspace(
     val ownerId: String = "",
     val joinCode: String = "",
     val memberUids: List<String> = emptyList(),
+    val memberNames: Map<String, String> = emptyMap(),
+    val blockedMemberUids: List<String> = emptyList(),
+    val teamAllowedModules: List<String>? = null,
     val memberCount: Long = 1L,
     val blindCountMode: Boolean = false,
     val activeSessionId: String = "",
@@ -93,6 +96,54 @@ data class Workspace(
     @get:Exclude
     val resolvedSessionTitle: String
         get() = activeSessionTitle.ifBlank { "Continuous Stocktake" }
+
+    fun isOwner(uid: String): Boolean = uid.isNotBlank() && ownerId == uid
+
+    fun isMemberBlocked(uid: String): Boolean =
+        uid.isNotBlank() && !isOwner(uid) && uid in blockedMemberUids
+
+    fun resolvedTeamAllowedModules(): Set<String> =
+        teamAllowedModules
+            ?.filter { it in CONFIGURABLE_TEAM_MODULES }
+            ?.toSet()
+            ?: DEFAULT_TEAM_ALLOWED_MODULES.toSet()
+
+    fun isDestinationAllowed(uid: String, destinationName: String): Boolean {
+        if (uid.isBlank() || isMemberBlocked(uid)) return false
+        if (isOwner(uid)) return true
+        if (destinationName in ALWAYS_ALLOWED_MEMBER_UTILITY_DESTINATIONS) return true
+        return destinationName in resolvedTeamAllowedModules()
+    }
+
+    fun memberDisplayName(uid: String): String =
+        memberNames[uid]?.trim()?.takeIf { it.isNotBlank() }
+            ?: if (uid == ownerId) "Admin (${uid.take(6)})" else "Member (${uid.take(6)})"
+
+    fun nonOwnerMemberUids(): List<String> =
+        memberUids.filter { it.isNotBlank() && it != ownerId }
+
+    companion object {
+        val DEFAULT_TEAM_ALLOWED_MODULES: List<String> = listOf(
+            "STOCK_COUNT",
+            "BATCHES",
+            "TEAM_CHAT",
+        )
+
+        val CONFIGURABLE_TEAM_MODULES: List<String> = listOf(
+            "STOCK_COUNT",
+            "BATCHES",
+            "TEAM_CHAT",
+            "INVENTORY",
+            "COUNT_HISTORY",
+            "WAREHOUSES",
+        )
+
+        val ALWAYS_ALLOWED_MEMBER_UTILITY_DESTINATIONS: Set<String> = setOf(
+            "TEAM",
+            "SETTINGS",
+            "USER_GUIDE",
+        )
+    }
 }
 
 @IgnoreExtraProperties
@@ -169,17 +220,7 @@ data class InventoryItem(
     val uom: String = "pcs",
     val qtyOfPkg: Double = 1.0,
     val inStockQty: Double = 0.0,
-    val onHoldQty: Double = 0.0,
-    val orderedQty: Double = 0.0,
-    val committedQty: Double = 0.0,
-    val allocatedQty: Double = 0.0,
-    val backOrderQty: Double = 0.0,
-    val inTransitQty: Double = 0.0,
-    val damagedQty: Double = 0.0,
-    val blockedQty: Double = 0.0,
-    val safetyStockQty: Double = 5.0,
-    val leadTimeDays: Long = 0L,
-    val safetyStockDays: Long = 0L,
+    val countNotes: String = "",
     val notes: String = "",
     val physicalCountQty: Double? = null,
     val goodCountQty: Double? = null,
@@ -241,20 +282,12 @@ data class InventoryItem(
         }
 
     @get:Exclude
-    val availableQty: Double
-        get() = roundQty3((inStockQty - committedQty - allocatedQty - onHoldQty - blockedQty - damagedQty).coerceAtLeast(0.0))
-
-    @get:Exclude
     val packageCount: Double
         get() = roundQty3(if (qtyOfPkg > 1.0) inStockQty / qtyOfPkg else inStockQty)
 
     @get:Exclude
     val isOutOfStock: Boolean
         get() = roundQty3(inStockQty) <= 0.0
-
-    @get:Exclude
-    val isLowStock: Boolean
-        get() = roundQty3(inStockQty) > 0.0 && roundQty3(inStockQty) <= roundQty3(safetyStockQty)
 }
 
 enum class BatchExpiryStatus(val label: String) {
@@ -515,17 +548,6 @@ data class CsvItemDraft(
     val uom: String = "pcs",
     val qtyOfPkg: Double = 1.0,
     val inStockQty: Double = 0.0,
-    val onHoldQty: Double = 0.0,
-    val orderedQty: Double = 0.0,
-    val committedQty: Double = 0.0,
-    val allocatedQty: Double = 0.0,
-    val backOrderQty: Double = 0.0,
-    val inTransitQty: Double = 0.0,
-    val damagedQty: Double = 0.0,
-    val blockedQty: Double = 0.0,
-    val safetyStockQty: Double = 5.0,
-    val leadTimeDays: Long = 0L,
-    val safetyStockDays: Long = 0L,
     val notes: String = "",
 )
 

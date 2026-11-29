@@ -42,6 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,15 +52,10 @@ import com.example.data.model.AbcPriorityClass
 import com.example.data.model.CountSession
 import com.example.data.model.CountSessionStatus
 import com.example.data.model.Warehouse
-import com.example.ui.theme.CrimsonAlert
-import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.DisplayDensity
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSync
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDisplayDensity
-import com.example.ui.theme.SlateCobalt
-import com.example.ui.theme.SlateMist
+import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.tabularMono
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -81,28 +78,30 @@ fun CountSessionBanner(
     modifier: Modifier = Modifier,
 ) {
     val isCompact = LocalDisplayDensity.current == DisplayDensity.COMPACT
+    val semantic = LocalErpSemanticColors.current
+    val haptics = LocalHapticFeedback.current
     var showLockConfirm by remember { mutableStateOf(false) }
     var showSessionLogDialog by remember { mutableStateOf(false) }
 
-    val statusBg = if (isSessionLocked) CrimsonSoft else EmeraldSoft
-    val statusFg = if (isSessionLocked) CrimsonAlert else EmeraldSync
+    val statusBg = if (isSessionLocked) semantic.overageBg else semantic.matchBg
+    val statusFg = if (isSessionLocked) semantic.overageFg else semantic.matchFg
     val borderColor = if (isSessionLocked) {
-        CrimsonAlert.copy(alpha = 0.45f)
+        semantic.overageFg.copy(alpha = 0.45f)
     } else {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+        MaterialTheme.colorScheme.outline
     }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier
             .fillMaxWidth()
             .testTag("${testTagPrefix}_banner"),
     ) {
         Column(
-            modifier = Modifier.padding(if (isCompact) 12.dp else 14.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -111,17 +110,17 @@ fun CountSessionBanner(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Surface(
-                        color = if (isSessionLocked) CrimsonSoft else MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSessionLocked) semantic.overageBg else MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(8.dp),
                     ) {
                         Icon(
                             imageVector = if (isSessionLocked) Icons.Rounded.Lock else Icons.Rounded.AssignmentTurnedIn,
                             contentDescription = if (isSessionLocked) "Locked count session" else "Active count session",
-                            tint = if (isSessionLocked) CrimsonAlert else MaterialTheme.colorScheme.primary,
+                            tint = if (isSessionLocked) semantic.overageFg else MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .padding(8.dp)
                                 .size(18.dp),
@@ -162,7 +161,7 @@ fun CountSessionBanner(
                 ) {
                     Surface(
                         color = statusBg,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.testTag("${testTagPrefix}_status_badge"),
                     ) {
                         Row(
@@ -178,8 +177,7 @@ fun CountSessionBanner(
                             )
                             Text(
                                 text = if (isSessionLocked) CountSessionStatus.LOCKED.label else sessionStatus.ifBlank { CountSessionStatus.ACTIVE.label },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelSmall.tabularMono(),
                                 fontWeight = FontWeight.Bold,
                                 color = statusFg,
                             )
@@ -187,8 +185,8 @@ fun CountSessionBanner(
                     }
                     if (blindCountMode) {
                         Surface(
-                            color = SlateMist,
-                            shape = RoundedCornerShape(999.dp),
+                            color = semantic.infoBg,
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.testTag("${testTagPrefix}_blind_badge"),
                         ) {
                             Row(
@@ -199,15 +197,14 @@ fun CountSessionBanner(
                                 Icon(
                                     imageVector = Icons.Rounded.VisibilityOff,
                                     contentDescription = "Blind count mode enabled",
-                                    tint = SlateCobalt,
+                                    tint = semantic.infoFg,
                                     modifier = Modifier.size(11.dp),
                                 )
                                 Text(
                                     text = "BLIND MODE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall.tabularMono(),
                                     fontWeight = FontWeight.Bold,
-                                    color = SlateCobalt,
+                                    color = semantic.infoFg,
                                 )
                             }
                         }
@@ -217,14 +214,14 @@ fun CountSessionBanner(
 
             if (isSessionLocked) {
                 Surface(
-                    color = CrimsonSoft.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(10.dp),
+                    color = semantic.overageBg.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = "Session finalized & locked. Staff can view results and export CSVs, but physical counts cannot be overwritten until unlocked or a new session starts.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = CrimsonAlert,
+                        color = semantic.overageFg,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     )
                 }
@@ -311,6 +308,7 @@ fun CountSessionBanner(
             confirmButton = {
                 Button(
                     onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         showLockConfirm = false
                         onToggleSessionLock(!isSessionLocked)
                     },
@@ -318,7 +316,7 @@ fun CountSessionBanner(
                     colors = if (isSessionLocked) {
                         ButtonDefaults.buttonColors()
                     } else {
-                        ButtonDefaults.buttonColors(containerColor = CrimsonAlert)
+                        ButtonDefaults.buttonColors(containerColor = semantic.overageFg)
                     },
                     modifier = Modifier.testTag("${testTagPrefix}_confirm_lock_button"),
                 ) {
@@ -372,14 +370,14 @@ fun CountSessionBanner(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Surface(
-                                        color = if (s.isLocked) CrimsonSoft else EmeraldSoft,
-                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (s.isLocked) semantic.overageBg else semantic.matchBg,
+                                        shape = RoundedCornerShape(8.dp),
                                     ) {
                                         Text(
                                             text = s.status,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (s.isLocked) CrimsonAlert else EmeraldSync,
+                                            color = if (s.isLocked) semantic.overageFg else semantic.matchFg,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
                                     }

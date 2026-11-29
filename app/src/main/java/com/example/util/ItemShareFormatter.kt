@@ -41,50 +41,13 @@ object ItemShareFormatter {
     ): String {
         val maskSystemBalance = blindCountMode && !item.isCounted
         val uom = item.uom.trim().ifBlank { "pcs" }
-        val categoryLabel = listOf(
-            item.category.trim().ifBlank { "General" },
-            item.subCategory.trim(),
-        ).filter { it.isNotBlank() }.joinToString(" / ")
-
         val countedAtText = countedAtFormatted ?: formatLastCountedTime(item)
         val warehouseEntries = computeWarehouseEntries(item, batches)
-        val varianceLabel = when {
-            maskSystemBalance -> "Hidden (Blind Mode)"
-            !item.isCounted -> "Pending Count"
-            item.varianceStatus == CountVarianceStatus.MATCH -> "Match (0)"
-            item.varianceStatus == CountVarianceStatus.SHORTAGE ->
-                "Short (${formatSignedQty(item.countVariance)} $uom)"
-            item.varianceStatus == CountVarianceStatus.OVERAGE ->
-                "Extra (${formatSignedQty(item.countVariance)} $uom)"
-            else -> "Pending Count"
-        }
 
         val sb = StringBuilder()
         // Header
         sb.appendLine("${item.name.ifBlank { "Unnamed Item" }} (${item.sku.ifBlank { "NO-SKU" }})")
-        sb.appendLine("Category: $categoryLabel · Class ${item.resolvedAbcClass.code} (${item.resolvedAbcClass.cadenceLabel})")
         sb.appendLine("UOM: $uom · Package Size: ${formatQty(item.qtyOfPkg)} $uom/pkg")
-        sb.appendLine()
-
-        // Stock Summary
-        sb.appendLine("STOCK SUMMARY")
-        sb.appendLine("• ERP Closing Balance: ${if (maskSystemBalance) "Hidden (Blind Mode)" else "${formatQty(item.inStockQty)} $uom"}")
-        sb.appendLine(
-            "• Total Physical Count: ${item.physicalCountQty?.let { "${formatQty(it)} $uom" } ?: "Uncounted"}"
-        )
-        if (item.isCounted) {
-            val goodQty = item.effectiveGoodCountQty ?: item.physicalCountQty ?: 0.0
-            val damagedQty = item.effectiveDamagedCountQty ?: 0.0
-            sb.appendLine("• Good Usable Qty: ${formatQty(goodQty)} $uom")
-            sb.appendLine("• Damaged / Hold Qty: ${formatQty(damagedQty)} $uom")
-        } else {
-            sb.appendLine("• Good Usable Qty: —")
-            sb.appendLine("• Damaged / Hold Qty: —")
-        }
-        sb.appendLine("• Variance: $varianceLabel")
-        if (item.packageSummary.isNotBlank()) {
-            sb.appendLine("• Package Breakdown: ${item.packageSummary}")
-        }
         sb.appendLine()
 
         // Warehouse & Location Breakdown
