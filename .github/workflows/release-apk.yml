@@ -65,6 +65,8 @@ jobs:
               printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
             elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
               echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+            else
+              echo "::warning::app/google-services.json is missing. Add GOOGLE_SERVICES_JSON in GitHub Actions Secrets so Firebase & Google Sign-In work on your phone."
             fi
           fi
 
