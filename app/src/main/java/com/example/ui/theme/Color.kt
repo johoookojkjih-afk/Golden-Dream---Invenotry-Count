@@ -30,10 +30,10 @@ val CrimsonBgDark = Color(0xFF7F1D1D)
 val PendingFgDark = Color(0xFFCBD5E1)
 val PendingBgDark = Color(0xFF1E293B)
 
-// Light Surfaces
-val CanvasLight = Color(0xFFF8FAFC)
+// Light Surfaces (Pure White)
+val CanvasLight = Color(0xFFFFFFFF)
 val SurfaceCardLight = Color(0xFFFFFFFF)
-val SurfaceMutedLight = Color(0xFFF1F5F9)
+val SurfaceMutedLight = Color(0xFFF8FAFC)
 val InkPrimaryLight = Color(0xFF0F172A)
 val InkSecondaryLight = Color(0xFF475569)
 val OutlineLight = Color(0xFFE2E8F0)

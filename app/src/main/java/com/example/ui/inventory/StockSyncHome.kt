@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -34,7 +35,6 @@ import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
@@ -160,10 +160,9 @@ fun StockSyncHome(
     val hasPendingWrites by viewModel.hasPendingWrites.collectAsStateWithLifecycle()
 
     val isBlockedMember = activeWorkspace?.isMemberBlocked(currentUserId) == true
-    val isWorkspaceOwner = activeWorkspace == null || activeWorkspace!!.isOwner(currentUserId)
+    val isWorkspaceOwner = activeWorkspace?.isOwner(currentUserId) ?: true
     val isDestAllowed: (AppDestination) -> Boolean = { dest ->
-        if (activeWorkspace == null) true
-        else activeWorkspace!!.isDestinationAllowed(currentUserId, dest.name)
+        activeWorkspace?.isDestinationAllowed(currentUserId, dest.name) ?: true
     }
     val rootDestination = remember(activeWorkspace, currentUserId) {
         val ws = activeWorkspace
@@ -178,7 +177,7 @@ fun StockSyncHome(
                 AppDestination.COUNT_HISTORY,
                 AppDestination.WAREHOUSES,
                 AppDestination.TEAM,
-            ).first { ws.isDestinationAllowed(currentUserId, it.name) }
+            ).firstOrNull { ws.isDestinationAllowed(currentUserId, it.name) } ?: AppDestination.DASHBOARD
         }
     }
 
@@ -518,6 +517,7 @@ fun StockSyncHome(
 
                     val mainScaffold: @Composable () -> Unit = {
                         Scaffold(
+                            containerColor = MaterialTheme.colorScheme.background,
                             contentWindowInsets = WindowInsets.safeDrawing,
                             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                             topBar = {
@@ -543,7 +543,7 @@ fun StockSyncHome(
                                         title = {
                                             Surface(
                                                 onClick = { if (workspaces.size > 1) showWorkspaceDropdown = true },
-                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                                color = MaterialTheme.colorScheme.surface,
                                                 shape = RoundedCornerShape(10.dp),
                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                             ) {
@@ -561,9 +561,10 @@ fun StockSyncHome(
                                                             .clip(RoundedCornerShape(6.dp)),
                                                     )
                                                     Column(modifier = Modifier.weight(1f, fill = false)) {
+                                                        val currentWs = activeWorkspace
                                                         Text(
                                                             text = if (isBlockedMember) {
-                                                                activeWorkspace?.name ?: "Access Paused"
+                                                                currentWs?.name ?: "Access Paused"
                                                             } else {
                                                                 currentDestination.title
                                                             },
@@ -574,14 +575,14 @@ fun StockSyncHome(
                                                         )
                                                         Text(
                                                             text = buildString {
-                                                                append(activeWorkspace?.name ?: "Markhor ERP")
-                                                                if (activeWorkspace != null && !isBlockedMember) {
+                                                                append(currentWs?.name ?: "Markhor ERP")
+                                                                if (currentWs != null && !isBlockedMember) {
                                                                     append(" · ")
                                                                     append(
-                                                                        if (activeWorkspace!!.isSessionLocked) {
+                                                                        if (currentWs.isSessionLocked) {
                                                                             "Locked"
                                                                         } else {
-                                                                            activeWorkspace!!.resolvedSessionTitle
+                                                                            currentWs.resolvedSessionTitle
                                                                         }
                                                                     )
                                                                 }
@@ -747,9 +748,10 @@ fun StockSyncHome(
                         .padding(innerPadding),
                 ) {
                     GlobalOfflineSyncBanner(status = globalSyncStatus)
-                    if (isBlockedMember && activeWorkspace != null) {
+                    val blockedWs = activeWorkspace
+                    if (isBlockedMember && blockedWs != null) {
                         BlockedWorkspaceAccessScreen(
-                            workspace = activeWorkspace!!,
+                            workspace = blockedWs,
                             workspaces = workspaces,
                             isMutating = isMutating,
                             onSwitchWorkspace = { ws ->
@@ -1191,7 +1193,7 @@ private fun BlockedWorkspaceAccessScreen(
                             .testTag("blocked_leave_workspace_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ExitToApp,
+                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -1246,8 +1248,9 @@ private fun MarkhorSidebarContent(
     ) {
         // Brand Header
         Surface(
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+            color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 8.dp),
@@ -1270,12 +1273,12 @@ private fun MarkhorSidebarContent(
                         text = "Markhor ERP",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         text = activeWorkspace?.let { "${it.name} · ${it.joinCode}" } ?: "Audit Suite",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

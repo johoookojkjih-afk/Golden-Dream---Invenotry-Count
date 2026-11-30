@@ -1,10 +1,8 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -29,26 +27,13 @@ data class ErpSemanticColors(
 
 private val LightErpSemanticColors = ErpSemanticColors()
 
-private val DarkErpSemanticColors = ErpSemanticColors(
-    matchBg = EmeraldBgDark,
-    matchFg = EmeraldFgDark,
-    shortBg = AmberBgDark,
-    shortFg = AmberFgDark,
-    overageBg = CrimsonBgDark,
-    overageFg = CrimsonFgDark,
-    pendingBg = PendingBgDark,
-    pendingFg = PendingFgDark,
-    infoBg = Color(0xFF1E3A8A),
-    infoFg = Color(0xFFDBEAFE),
-)
-
 val LocalErpSemanticColors = staticCompositionLocalOf { LightErpSemanticColors }
 
 private val LightColors = lightColorScheme(
     primary = DeepSlateNavy,
     onPrimary = Color.White,
-    primaryContainer = SlateMist,
-    onPrimaryContainer = SlateCobaltDeep,
+    primaryContainer = Color(0xFFF1F5F9),
+    onPrimaryContainer = InkPrimaryLight,
     secondary = SignalOrange,
     onSecondary = Color.White,
     secondaryContainer = WarmAmberSoft,
@@ -68,42 +53,11 @@ private val LightColors = lightColorScheme(
     surfaceVariant = SurfaceMutedLight,
     onSurfaceVariant = InkSecondaryLight,
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF8FAFC),
-    surfaceContainer = SurfaceCardLight,
-    surfaceContainerHigh = SurfaceMutedLight,
-    surfaceContainerHighest = Color(0xFFE2E8F0),
+    surfaceContainerLow = Color.White,
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFF8FAFC),
+    surfaceContainerHighest = Color(0xFFF1F5F9),
     outline = OutlineLight,
-)
-
-private val DarkColors = darkColorScheme(
-    primary = LightCobalt,
-    onPrimary = Color(0xFF0B1120),
-    primaryContainer = SlateCobaltDeep,
-    onPrimaryContainer = SlateMist,
-    secondary = LightOrange,
-    onSecondary = Color(0xFF0B1120),
-    secondaryContainer = AmberBgDark,
-    onSecondaryContainer = AmberFgDark,
-    tertiary = LightEmerald,
-    onTertiary = Color(0xFF0B1120),
-    tertiaryContainer = EmeraldBgDark,
-    onTertiaryContainer = EmeraldFgDark,
-    error = CrimsonFgDark,
-    onError = Color(0xFF450A0A),
-    errorContainer = CrimsonBgDark,
-    onErrorContainer = CrimsonFgDark,
-    background = CanvasDark,
-    onBackground = InkPrimaryDark,
-    surface = SurfaceCardDark,
-    onSurface = InkPrimaryDark,
-    surfaceVariant = SurfaceMutedDark,
-    onSurfaceVariant = InkSecondaryDark,
-    surfaceContainerLowest = CanvasDark,
-    surfaceContainerLow = SurfaceCardDark,
-    surfaceContainer = SurfaceCardDark,
-    surfaceContainerHigh = SurfaceMutedDark,
-    surfaceContainerHighest = Color(0xFF334155),
-    outline = OutlineDark,
 )
 
 val StockSyncShapes = Shapes(
@@ -114,15 +68,12 @@ val StockSyncShapes = Shapes(
 
 @Composable
 fun StockSyncTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    @Suppress("UNUSED_PARAMETER") darkTheme: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) DarkColors else LightColors
-    val semanticColors = if (darkTheme) DarkErpSemanticColors else LightErpSemanticColors
-
-    CompositionLocalProvider(LocalErpSemanticColors provides semanticColors) {
+    CompositionLocalProvider(LocalErpSemanticColors provides LightErpSemanticColors) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = LightColors,
             typography = StockSyncTypography,
             shapes = StockSyncShapes,
             content = content,

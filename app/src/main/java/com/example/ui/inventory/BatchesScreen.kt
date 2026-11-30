@@ -630,9 +630,10 @@ fun BatchFormDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (selectedItem != null && !(editingBatch == null && preselectedItem == null && availableItems.isNotEmpty())) {
+                                val currentSelected = selectedItem
+                                if (currentSelected != null && !(editingBatch == null && preselectedItem == null && availableItems.isNotEmpty())) {
                                     Text(
-                                        text = "${selectedItem!!.sku} · ${selectedItem!!.name}",
+                                        text = "${currentSelected.sku} · ${currentSelected.name}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.SemiBold,

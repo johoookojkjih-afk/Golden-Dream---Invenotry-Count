@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AddBusiness
 import androidx.compose.material.icons.rounded.AdminPanelSettings
@@ -30,7 +31,6 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.People
@@ -287,7 +287,7 @@ fun TeamWorkspaceScreen(
                                         .testTag("leave_workspace_button"),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.ExitToApp,
+                                        imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
                                     )
