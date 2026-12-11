@@ -167,11 +167,42 @@ test("Cross-user isolation: non-member cannot read or write another team's works
   );
 });
 
-test("Warehouses: workspace member can add, modify, and delete warehouse; non-member blocked", async () => {
+test("Warehouses: Owner/Supervisor can add, modify, and delete warehouse; regular member & non-member blocked", async () => {
   await seedWorkspaceAndItem();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
   const now = adminTimestamp();
+
+  // Add Bob as a regular worker member
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberCount: 2,
+      updatedAt: now,
+    })
+  );
+
+  const bobWhRef = bobDb
+    .collection("workspaces")
+    .doc("ws_alice")
+    .collection("warehouses")
+    .doc("wh_raw_bob");
+  await assertFails(
+    bobWhRef.set({
+      workspaceId: "ws_alice",
+      code: "WH-BOB",
+      name: "Unauthorized Depot",
+      location: "Yard",
+      managerName: "Bob",
+      isDefault: false,
+      notes: "",
+      updatedByUid: BOB_UID,
+      updatedByName: "Bob",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
   const whRef = aliceDb
     .collection("workspaces")
@@ -195,7 +226,33 @@ test("Warehouses: workspace member can add, modify, and delete warehouse; non-me
     })
   );
 
-  // Modify warehouse
+  // Regular worker Bob can read warehouses, but cannot modify or delete
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc("ws_alice").collection("warehouses").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("warehouses")
+      .doc("wh_raw")
+      .update({
+        name: "Worker Hijack Store",
+        updatedByUid: BOB_UID,
+        updatedByName: "Bob",
+        updatedAt: adminTimestamp(),
+      })
+  );
+  await assertFails(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("warehouses")
+      .doc("wh_raw")
+      .delete()
+  );
+
+  // Modify warehouse as Owner
   await assertSucceeds(
     whRef.update({
       name: "Raw Materials & Metals Store",
@@ -216,8 +273,44 @@ test("Warehouses: workspace member can add, modify, and delete warehouse; non-me
       .delete()
   );
 
-  // Member can delete
-  await assertSucceeds(whRef.delete());
+  // Regular worker Bob cannot delete items either
+  await assertFails(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("items")
+      .doc("item_1")
+      .delete()
+  );
+
+  // Promoted Supervisor CAN modify & delete warehouse
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc("ws_alice").update({
+      supervisorUids: [BOB_UID],
+      updatedAt: adminTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("warehouses")
+      .doc("wh_raw")
+      .update({
+        notes: "Verified by supervisor",
+        updatedByUid: BOB_UID,
+        updatedByName: "Bob",
+        updatedAt: adminTimestamp(),
+      })
+  );
+  await assertSucceeds(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("warehouses")
+      .doc("wh_raw")
+      .delete()
+  );
 });
 
 test("Team collaboration & read-only master: Bob can read synced items and sync warehouse assignment, but cannot create items or edit inStockQty", async () => {
@@ -512,11 +605,20 @@ test("CountHistory: member can create & read immutable snapshot, non-member bloc
   await assertFails(histRef.delete());
 });
 
-test("Batches: member can track multi-warehouse expiry/mfg lots with UoM; non-member blocked", async () => {
+test("Batches: member can create/edit lots; only Owner/Supervisor can delete batches; non-member blocked", async () => {
   await seedWorkspaceAndItem();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
   const now = adminTimestamp();
+
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberCount: 2,
+      updatedAt: now,
+    })
+  );
 
   const batchRef = aliceDb
     .collection("workspaces")
@@ -547,7 +649,7 @@ test("Batches: member can track multi-warehouse expiry/mfg lots with UoM; non-me
   );
 
   // Received date ONLY (blank manufactureDate & expiryDate) succeeds
-  const noExpiryBatchRef = aliceDb
+  const noExpiryBatchRef = bobDb
     .collection("workspaces")
     .doc("ws_alice")
     .collection("batches")
@@ -568,8 +670,8 @@ test("Batches: member can track multi-warehouse expiry/mfg lots with UoM; non-me
       quantity: 120,
       uom: "rolls",
       notes: "Non-perishable label stock",
-      updatedByUid: ALICE_UID,
-      updatedByName: "Alice",
+      updatedByUid: BOB_UID,
+      updatedByName: "Bob",
       createdAt: now,
       updatedAt: now,
     })
@@ -584,21 +686,42 @@ test("Batches: member can track multi-warehouse expiry/mfg lots with UoM; non-me
   );
 
   await assertSucceeds(
-    batchRef.update({
-      quantity: 35,
-      uom: "drums",
-      receivedDate: "2026-01-22",
-      expiryDate: "",
-      warehouseId: "wh_cold",
-      warehouseName: "Cold Room",
-      updatedByUid: ALICE_UID,
-      updatedByName: "Alice",
-      updatedAt: adminTimestamp(),
-    })
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("batches")
+      .doc("batch_1")
+      .update({
+        quantity: 35,
+        uom: "drums",
+        receivedDate: "2026-01-22",
+        expiryDate: "",
+        warehouseId: "wh_cold",
+        warehouseName: "Cold Room",
+        updatedByUid: BOB_UID,
+        updatedByName: "Bob",
+        updatedAt: adminTimestamp(),
+      })
   );
 
+  // Regular worker Bob cannot delete batches; Owner Alice can
+  await assertFails(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("batches")
+      .doc("batch_1")
+      .delete()
+  );
   await assertSucceeds(batchRef.delete());
-  await assertSucceeds(noExpiryBatchRef.delete());
+  await assertSucceeds(
+    aliceDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("batches")
+      .doc("batch_no_exp")
+      .delete()
+  );
 });
 
 test("Physical Count: member can record & clear physicalCountQty and multi-location counts without altering inStockQty", async () => {
@@ -1355,8 +1478,28 @@ test("Locked Count Session: blocks items physical count (Action A) and countHist
       createdAt: now,
       updatedAt: now,
     });
+    await db.collection("workspaces").doc("ws_alice").collection("batches").doc("batch_locked").set({
+      workspaceId: "ws_alice",
+      itemId: "item_1",
+      itemName: "Thermal Labels",
+      sku: "LBL-400",
+      warehouseId: "wh_main",
+      warehouseName: "Main Warehouse",
+      batchNumber: "LOT-LOCKED",
+      receivedDate: "2026-01-20",
+      manufactureDate: "",
+      expiryDate: "",
+      quantity: 40,
+      uom: "rolls",
+      notes: "",
+      updatedByUid: ALICE_UID,
+      updatedByName: "Alice",
+      createdAt: now,
+      updatedAt: now,
+    });
   });
 
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const itemRef = bobDb.collection("workspaces").doc("ws_alice").collection("items").doc("item_1");
 
@@ -1375,6 +1518,55 @@ test("Locked Count Session: blocks items physical count (Action A) and countHist
       updatedByName: "Bob",
       updatedAt: now,
     })
+  );
+
+  // Batch create, update, and delete MUST fail while session is LOCKED (even for Owner)
+  await assertFails(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("batches")
+      .doc("batch_new_locked")
+      .set({
+        workspaceId: "ws_alice",
+        itemId: "item_1",
+        itemName: "Thermal Labels",
+        sku: "LBL-400",
+        warehouseId: "wh_main",
+        warehouseName: "Main Warehouse",
+        batchNumber: "LOT-NEW",
+        receivedDate: "2026-02-01",
+        manufactureDate: "",
+        expiryDate: "",
+        quantity: 10,
+        uom: "rolls",
+        notes: "",
+        updatedByUid: BOB_UID,
+        updatedByName: "Bob",
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+  await assertFails(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("batches")
+      .doc("batch_locked")
+      .update({
+        quantity: 30,
+        updatedByUid: BOB_UID,
+        updatedByName: "Bob",
+        updatedAt: now,
+      })
+  );
+  await assertFails(
+    aliceDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("batches")
+      .doc("batch_locked")
+      .delete()
   );
 
   // Immutable countHistory creation MUST fail while session is LOCKED
@@ -1787,12 +1979,12 @@ test("Team Directory, Member Blocking & Module Permissions: Admin controls acces
     bobDb.collection("workspaces").doc("ws_alice").collection("items").get()
   );
 
-  // Owner CAN remove Bob from workspace (clearing memberUids, memberCount, blockedMemberUids, memberNames)
+  // Owner CAN remove Bob from workspace while keeping him in blockedMemberUids
   await assertSucceeds(
     aliceDb.collection("workspaces").doc("ws_alice").update({
       memberUids: [ALICE_UID],
       memberCount: 1,
-      blockedMemberUids: [],
+      blockedMemberUids: [BOB_UID],
       memberNames: {},
       updatedAt: now,
     })
@@ -1800,6 +1992,24 @@ test("Team Directory, Member Blocking & Module Permissions: Admin controls acces
   await assertFails(bobDb.collection("workspaces").doc("ws_alice").get());
   await assertFails(
     bobDb.collection("workspaces").doc("ws_alice").collection("items").get()
+  );
+
+  // Removed & blocked Bob CANNOT rejoin with the same invite code
+  await assertFails(
+    bobDb.collection("workspaces").doc("ws_alice").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberCount: 2,
+      [`memberNames.${BOB_UID}`]: "Bob Worker",
+      updatedAt: now,
+    })
+  );
+
+  // Owner explicitly unblocks Bob -> Bob can now rejoin with invite code
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc("ws_alice").update({
+      blockedMemberUids: [],
+      updatedAt: now,
+    })
   );
 
   // Blocked member CAN still leave voluntarily if they haven't been removed yet
@@ -1826,3 +2036,237 @@ test("Team Directory, Member Blocking & Module Permissions: Admin controls acces
     })
   );
 });
+
+test("Enterprise Audit Controls: varianceTolerancePct bounds, varianceReason & recountRequired fields, and Maker-Checker verification", async () => {
+  await seedWorkspaceAndItem();
+  const now = new Date(Date.now() - 1000);
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("workspaces").doc("ws_alice").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberCount: 2,
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const wsAliceRef = aliceDb.collection("workspaces").doc("ws_alice");
+  const wsBobRef = bobDb.collection("workspaces").doc("ws_alice");
+  const bobItemRef = bobDb.collection("workspaces").doc("ws_alice").collection("items").doc("item_1");
+  const aliceItemRef = aliceDb.collection("workspaces").doc("ws_alice").collection("items").doc("item_1");
+
+  // Owner CAN update varianceTolerancePct within 0.1..100
+  await assertSucceeds(wsAliceRef.update({ varianceTolerancePct: 2.5, updatedAt: now }));
+
+  // Out-of-bounds tolerance MUST fail
+  await assertFails(wsAliceRef.update({ varianceTolerancePct: 0.0, updatedAt: now }));
+  await assertFails(wsAliceRef.update({ varianceTolerancePct: 150, updatedAt: now }));
+
+  // Non-owner CANNOT update varianceTolerancePct
+  await assertFails(wsBobRef.update({ varianceTolerancePct: 10, updatedAt: now }));
+
+  // Worker (Bob) counts with varianceReason and triggers recountRequired=true
+  await assertSucceeds(
+    bobItemRef.update({
+      physicalCountQty: 30,
+      goodCountQty: 30,
+      damagedCountQty: 0,
+      varianceReason: "Unrecorded Issue / Usage",
+      recountRequired: true,
+      recountVerifiedByUid: "",
+      recountVerifiedByName: "",
+      recountVerifiedAt: null,
+      countedByUid: BOB_UID,
+      countedByName: "Bob",
+      lastCountedAt: now,
+      updatedByUid: BOB_UID,
+      updatedByName: "Bob",
+      updatedAt: now,
+    })
+  );
+
+  // Count history snapshot with varianceReason + recountRequired succeeds
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc("ws_alice").collection("countHistory").doc("hist_recount_1").set({
+      workspaceId: "ws_alice",
+      itemId: "item_1",
+      sku: "LBL-400",
+      itemName: "Thermal Labels",
+      uom: "rolls",
+      erpClosingBalance: 40,
+      physicalCountQty: 30,
+      goodCountQty: 30,
+      damagedCountQty: 0,
+      variance: -10,
+      status: "SHORT",
+      varianceReason: "Unrecorded Issue / Usage",
+      recountRequired: true,
+      warehouseBreakdown: [],
+      locationBreakdown: [],
+      batchBreakdown: [],
+      countedByUid: BOB_UID,
+      countedByName: "Bob",
+      notes: "25% variance flagged",
+      countedAt: now,
+    })
+  );
+
+  // Original non-owner worker (Bob) CANNOT verify & clear his own recountRequired flag
+  await assertFails(
+    bobItemRef.update({
+      recountRequired: false,
+      recountVerifiedByUid: BOB_UID,
+      recountVerifiedByName: "Bob",
+      recountVerifiedAt: now,
+      updatedByUid: BOB_UID,
+      updatedByName: "Bob",
+      updatedAt: now,
+    })
+  );
+
+  // Supervisor (Alice) CAN verify & approve the recount to clear the flag
+  await assertSucceeds(
+    aliceItemRef.update({
+      recountRequired: false,
+      recountVerifiedByUid: ALICE_UID,
+      recountVerifiedByName: "Alice",
+      recountVerifiedAt: now,
+      updatedByUid: ALICE_UID,
+      updatedByName: "Alice",
+      updatedAt: now,
+    })
+  );
+});
+
+test("Supervisor Roles & Reorder Level (minOrderQty): owner promotes/demotes supervisors; promoted supervisor manages sessions/minOrderQty/recounts but cannot alter roles or module lists", async () => {
+  await seedWorkspaceAndItem();
+  const now = new Date(Date.now() - 1000);
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("workspaces").doc("ws_alice").update({
+      memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+      memberCount: 3,
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const wsAliceRef = aliceDb.collection("workspaces").doc("ws_alice");
+  const wsBobRef = bobDb.collection("workspaces").doc("ws_alice");
+  const bobItemRef = bobDb.collection("workspaces").doc("ws_alice").collection("items").doc("item_1");
+  const charlieItemRef = charlieDb.collection("workspaces").doc("ws_alice").collection("items").doc("item_1");
+
+  // Regular worker (Bob) cannot self-promote or edit minOrderQty
+  await assertFails(wsBobRef.update({ supervisorUids: [BOB_UID], updatedAt: now }));
+  await assertFails(
+    bobItemRef.update({
+      minOrderQty: 25,
+      updatedByUid: BOB_UID,
+      updatedByName: "Bob",
+      updatedAt: now,
+    })
+  );
+
+  // Owner (Alice) promotes Bob to Supervisor
+  await assertSucceeds(wsAliceRef.update({ supervisorUids: [BOB_UID], updatedAt: now }));
+
+  // Promoted Supervisor (Bob) CANNOT edit teamAllowedModules, blockedMemberUids, name, or supervisorUids
+  await assertFails(wsBobRef.update({ name: "Hijacked Depot", updatedAt: now }));
+  await assertFails(wsBobRef.update({ supervisorUids: [BOB_UID, CHARLIE_UID], updatedAt: now }));
+  await assertFails(wsBobRef.update({ blockedMemberUids: [CHARLIE_UID], updatedAt: now }));
+
+  // Promoted Supervisor (Bob) CAN update blindCountMode, varianceTolerancePct, and start/lock CountSession
+  await assertSucceeds(wsBobRef.update({ blindCountMode: true, varianceTolerancePct: 3.0, updatedAt: now }));
+  await assertSucceeds(
+    wsBobRef.collection("countSessions").doc("sess_sup_1").set({
+      workspaceId: "ws_alice",
+      title: "Supervisor Shift Audit",
+      status: "ACTIVE",
+      scopeWarehouseId: "",
+      scopeWarehouseName: "",
+      scopeCategory: "",
+      totalTargetSkus: 1,
+      startedByUid: BOB_UID,
+      startedByName: "Bob",
+      lockedByUid: "",
+      lockedByName: "",
+      startedAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    wsBobRef.update({
+      activeSessionId: "sess_sup_1",
+      activeSessionTitle: "Supervisor Shift Audit",
+      activeSessionStatus: "ACTIVE",
+      activeSessionStartedAt: now,
+      activeSessionLockedAt: null,
+      updatedAt: now,
+    })
+  );
+
+  // Promoted Supervisor (Bob) CAN update minOrderQty & abcClass via Action C (without altering inStockQty)
+  await assertSucceeds(
+    bobItemRef.update({
+      abcClass: "A",
+      minOrderQty: 15.5,
+      updatedByUid: BOB_UID,
+      updatedByName: "Bob",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobItemRef.update({
+      minOrderQty: -5,
+      updatedByUid: BOB_UID,
+      updatedByName: "Bob",
+      updatedAt: now,
+    })
+  );
+
+  // Regular worker (Charlie) still blocked from Action C minOrderQty updates
+  await assertFails(
+    charlieItemRef.update({
+      minOrderQty: 10,
+      updatedByUid: CHARLIE_UID,
+      updatedByName: "Charlie",
+      updatedAt: now,
+    })
+  );
+
+  // Promoted Supervisor (Bob) CAN verify recount even on his own item
+  await assertSucceeds(
+    bobItemRef.update({
+      physicalCountQty: 20,
+      goodCountQty: 20,
+      damagedCountQty: 0,
+      recountRequired: true,
+      recountVerifiedByUid: "",
+      recountVerifiedByName: "",
+      recountVerifiedAt: null,
+      countedByUid: BOB_UID,
+      countedByName: "Bob",
+      lastCountedAt: now,
+      updatedByUid: BOB_UID,
+      updatedByName: "Bob",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobItemRef.update({
+      recountRequired: false,
+      recountVerifiedByUid: BOB_UID,
+      recountVerifiedByName: "Bob",
+      recountVerifiedAt: now,
+      updatedByUid: BOB_UID,
+      updatedByName: "Bob",
+      updatedAt: now,
+    })
+  );
+
+  // If Alice blocks or demotes Bob, Bob loses supervisor rights immediately
+  await assertSucceeds(wsAliceRef.update({ supervisorUids: [], updatedAt: now }));
+  await assertFails(wsBobRef.update({ blindCountMode: false, updatedAt: now }));
+});
+
+

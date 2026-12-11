@@ -15,6 +15,7 @@ import java.util.Locale
 object PhysicalCountCsvExporter {
 
     private val UTF8_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+    private val SIGNED_NUMBER_REGEX = Regex("""^[+-]\d+(?:\.\d+)?$""")
 
     private val CSV_HEADERS = listOf(
         "SKU",
@@ -27,6 +28,9 @@ object PhysicalCountCsvExporter {
         "Package Breakdown",
         "Plus/Minus Variance",
         "Status",
+        "Variance Reason",
+        "Recount Status",
+        "Recount Verified By",
         "Warehouse Breakdown",
         "Location Breakdown",
         "Batch & Expiry Breakdown",
@@ -46,6 +50,8 @@ object PhysicalCountCsvExporter {
         "Package Breakdown",
         "Plus/Minus Variance",
         "Status",
+        "Variance Reason",
+        "Recount Flagged",
         "Warehouse Breakdown",
         "Location Breakdown",
         "Batch & Expiry Breakdown",
@@ -68,6 +74,7 @@ object PhysicalCountCsvExporter {
         batchesByItemId: Map<String, List<StockBatch>>,
     ): String {
         val sb = StringBuilder()
+        val timestampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
         sb.appendLine(CSV_HEADERS.joinToString(",") { escapeCsvCell(it) })
 
         val sortedItems = items.sortedWith(
@@ -84,8 +91,7 @@ object PhysicalCountCsvExporter {
             val varianceStr = item.countVariance?.let { formatSignedQty(it) }.orEmpty()
             val statusStr = item.varianceStatus.label
 
-            val batches = batchesByItemId[item.id].orEmpty()
-                .sortedBy { it.expiryDate.ifBlank { it.receivedDate.ifBlank { "9999-99-99" } } }
+            val batches = AuditAndMergeUtils.sortBatchesFefo(batchesByItemId[item.id].orEmpty())
 
             val warehouseBreakdown = if (batches.isNotEmpty()) {
                 val grouped = linkedMapOf<String, Double>()
@@ -168,11 +174,18 @@ object PhysicalCountCsvExporter {
                 resolvedPackageSummary,
                 varianceStr,
                 statusStr,
+                item.varianceReason,
+                when {
+                    item.recountRequired -> "RECOUNT REQUIRED"
+                    item.recountVerifiedByName.isNotBlank() -> "Verified"
+                    else -> ""
+                },
+                item.recountVerifiedByName,
                 warehouseBreakdown,
                 locationBreakdown,
                 batchBreakdown,
                 item.countedByName,
-                formatTimestamp(item.lastCountedAt),
+                formatTimestamp(item.lastCountedAt, timestampFormat),
             )
             sb.appendLine(row.joinToString(",") { escapeCsvCell(it) })
         }
@@ -190,6 +203,7 @@ object PhysicalCountCsvExporter {
 
     fun buildHistoryCsv(history: List<CountHistory>): String {
         val sb = StringBuilder()
+        val timestampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
         sb.appendLine(HISTORY_CSV_HEADERS.joinToString(",") { escapeCsvCell(it) })
 
         val sortedHistory = history.sortedWith(
@@ -249,7 +263,7 @@ object PhysicalCountCsvExporter {
             }
 
             val row = listOf(
-                formatTimestamp(entry.countedAt),
+                formatTimestamp(entry.countedAt, timestampFormat),
                 entry.sku,
                 entry.itemName,
                 entry.uom,
@@ -260,6 +274,8 @@ object PhysicalCountCsvExporter {
                 resolvedPackageSummary,
                 formatSignedQty(entry.variance),
                 entry.statusLabel,
+                entry.varianceReason,
+                if (entry.recountRequired) "RECOUNT REQUIRED" else "",
                 warehouseStr,
                 locationStr,
                 batchStr,
@@ -277,20 +293,44 @@ object PhysicalCountCsvExporter {
         return UTF8_BOM + csv.toByteArray(Charsets.UTF_8)
     }
 
-    private fun formatTimestamp(ts: Timestamp?): String {
+    private fun formatTimestamp(
+        ts: Timestamp?,
+        dateFormat: SimpleDateFormat,
+    ): String {
         if (ts == null) return ""
-        return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(ts.toDate())
+        return dateFormat.format(ts.toDate())
     }
 
     internal fun escapeCsvCell(raw: String): String {
-        val needsQuotes = raw.contains(',') ||
-            raw.contains('"') ||
-            raw.contains('\n') ||
-            raw.contains('\r')
+        val safe = sanitizeCsvFormula(raw)
+        val needsQuotes = safe.contains(',') ||
+            safe.contains('"') ||
+            safe.contains('\n') ||
+            safe.contains('\r')
         return if (!needsQuotes) {
-            raw
+            safe
         } else {
-            "\"" + raw.replace("\"", "\"\"") + "\""
+            "\"" + safe.replace("\"", "\"\"") + "\""
         }
+    }
+
+    private fun sanitizeCsvFormula(raw: String): String {
+        if (raw.isEmpty()) return raw
+        val trimmedStart = raw.trimStart()
+        if (trimmedStart.isEmpty()) return raw
+        val firstChar = raw[0]
+        val trimmedFirst = trimmedStart[0]
+        if (firstChar in charArrayOf('=', '@', '\t', '\r') ||
+            trimmedFirst in charArrayOf('=', '@', '\t', '\r')
+        ) {
+            return "'$raw"
+        }
+        if ((firstChar == '+' || firstChar == '-') && !SIGNED_NUMBER_REGEX.matches(raw.trim())) {
+            return "'$raw"
+        }
+        if ((trimmedFirst == '+' || trimmedFirst == '-') && !SIGNED_NUMBER_REGEX.matches(trimmedStart)) {
+            return "'$raw"
+        }
+        return raw
     }
 }

@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,10 +20,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,9 +37,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -90,12 +97,24 @@ import com.example.data.model.CountVarianceStatus
 import com.example.data.model.InventoryItem
 import com.example.data.model.LocationCountBreakdown
 import com.example.data.model.StockBatch
+import com.example.data.model.VarianceReasonCode
 import com.example.data.model.Warehouse
+import com.example.data.model.Workspace
 import com.example.ui.theme.DisplayDensity
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpDangerButton
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalDisplayDensity
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.erpSoftCardShadow
+import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.ui.theme.tabularMono
+import com.example.util.AuditAndMergeUtils.computeVariancePct
+import com.example.util.AuditAndMergeUtils.formatRecentTeammateCountBanner
 import com.example.util.ErpItemColumn
+import com.example.util.QuantityAndSortUtils.computeAggregateAverageSummary
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import com.example.util.QuantityAndSortUtils.formatQty
 import com.example.util.QuantityAndSortUtils.formatSignedDisplayQty
@@ -106,6 +125,7 @@ import com.example.util.QuantityAndSortUtils.roundQty3
 import com.example.util.QuantityAndSortUtils.sanitizeDecimalInput
 import com.example.util.TableColumnPreferences
 import com.example.util.TableColumnScope
+import kotlinx.coroutines.delay
 
 @Composable
 fun varianceColors(status: CountVarianceStatus): Pair<Color, Color> {
@@ -159,6 +179,7 @@ fun StockCountScreen(
     isMutating: Boolean,
     preselectedItemId: String? = null,
     onPreselectedItemConsumed: () -> Unit = {},
+    auditCheckRequestTrigger: Int = 0,
     onSearchChange: (String) -> Unit,
     onQuickStatusSelect: (QuickCountStatusFilter) -> Unit,
     onApplyFilters: (
@@ -175,10 +196,16 @@ fun StockCountScreen(
         goodCountQty: Double?,
         damagedCountQty: Double?,
         locationCounts: List<LocationCountBreakdown>,
+        initialLocationCounts: List<LocationCountBreakdown>,
+        initialDamagedCountQty: Double?,
         packageSummary: String,
+        varianceReason: String,
         notes: String,
         onComplete: () -> Unit,
     ) -> Unit,
+    onUpdateVarianceReason: (item: InventoryItem, reason: String) -> Unit = { _, _ -> },
+    onVerifyRecount: (item: InventoryItem, onComplete: () -> Unit) -> Unit = { _, done -> done() },
+    onBulkConfirmZero: (items: List<InventoryItem>, onComplete: () -> Unit) -> Unit = { _, done -> done() },
     onSaveBatch: (
         editingBatch: StockBatch?,
         item: InventoryItem,
@@ -196,14 +223,24 @@ fun StockCountScreen(
         onComplete: () -> Unit,
     ) -> Unit,
     onDeleteBatch: (batch: StockBatch, syncPhysicalCount: Boolean) -> Unit,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
+    onLoadMore: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var countingItemId by remember { mutableStateOf<String?>(null) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showColumnPicker by remember { mutableStateOf(false) }
+    var showAuditReadinessDialog by remember { mutableStateOf(false) }
     var visibleColumns by remember {
         mutableStateOf(TableColumnPreferences.loadErpColumns(context, TableColumnScope.STOCK_COUNT))
+    }
+
+    LaunchedEffect(auditCheckRequestTrigger) {
+        if (auditCheckRequestTrigger > 0) {
+            showAuditReadinessDialog = true
+        }
     }
 
     LaunchedEffect(preselectedItemId, uiState) {
@@ -244,9 +281,10 @@ fun StockCountScreen(
             is UiState.Success -> {
                 val model = uiState.data
                 val displayDensity = LocalDisplayDensity.current
+                val layout = rememberErpLayoutMetrics()
                 val semantic = LocalErpSemanticColors.current
-                val horizontalPad = 8.dp
-                val sectionGap = 8.dp
+                val horizontalPad = if (layout.isCompact) 10.dp else 16.dp
+                val sectionGap = layout.elementGap
                 val tableScrollState = rememberScrollState()
 
                 var localSearchQuery by remember { mutableStateOf(model.searchQuery) }
@@ -264,40 +302,64 @@ fun StockCountScreen(
 
                 val sortedAllItems = model.allItems
                 val displayedItems = model.filteredItems
+                val listState = rememberLazyListState()
 
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .widthIn(max = 960.dp)
-                        .fillMaxSize(),
+                AutoPaginationScrollTrigger(
+                    listState = listState,
+                    hasMoreItems = model.hasMoreItems,
+                    isLoadingMore = model.isLoadingMore,
+                    itemCount = displayedItems.size,
+                    onLoadMore = onLoadMore,
+                )
+
+                ErpPullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = onRefresh,
                 ) {
-                    val tableMetrics = rememberFittedErpTableMetrics(
-                        items = displayedItems,
-                        availableWidth = (maxWidth - (horizontalPad * 2)).coerceAtLeast(240.dp),
-                        density = displayDensity,
-                        selectionMode = false,
-                        showQuickCountAction = true,
-                        visibleColumns = visibleColumns,
-                        blindCountMode = model.blindCountMode,
-                    )
-
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.Top,
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .widthIn(max = 960.dp)
+                            .align(Alignment.TopCenter)
+                            .fillMaxSize(),
                     ) {
+                        val tableMetrics = rememberFittedErpTableMetrics(
+                            items = displayedItems,
+                            availableWidth = (maxWidth - (horizontalPad * 2)).coerceAtLeast(240.dp),
+                            density = displayDensity,
+                            selectionMode = false,
+                            showQuickCountAction = true,
+                            visibleColumns = visibleColumns,
+                            blindCountMode = model.blindCountMode,
+                        )
+
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = layout.screenTopPad, bottom = 96.dp),
+                            verticalArrangement = Arrangement.Top,
+                        ) {
+                        if (model.warehousesError != null || model.batchesError != null) {
+                            item(key = "count_aux_sync_error", contentType = "sync_error_banner") {
+                                AuxiliarySyncErrorBanner(
+                                    warehousesError = model.warehousesError,
+                                    batchesError = model.batchesError,
+                                    onRetry = onRefresh,
+                                    modifier = Modifier.padding(bottom = sectionGap),
+                                )
+                            }
+                        }
+
                         item(key = "count_summary_card", contentType = "summary_card") {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            ErpCard(
+                                contentPadding = PaddingValues(layout.cardPad),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = sectionGap)
                                     .testTag("stock_count_summary_card"),
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -317,31 +379,86 @@ fun StockCountScreen(
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
-                                        Surface(
-                                            color = if (model.isSessionLocked) semantic.overageBg else semantic.infoBg,
-                                            shape = RoundedCornerShape(8.dp),
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            FlashlightTorchIconButton(
+                                                testTag = "stock_count_header_torch_button",
+                                            )
+                                            Column(
+                                                horizontalAlignment = Alignment.End,
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
-                                                if (model.isSessionLocked) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Lock,
-                                                        contentDescription = null,
-                                                        tint = semantic.overageFg,
-                                                        modifier = Modifier.size(12.dp),
-                                                    )
+                                                Surface(
+                                                    color = if (model.isSessionLocked) semantic.overageBg else semantic.infoBg,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    ) {
+                                                        if (model.isSessionLocked) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Lock,
+                                                                contentDescription = null,
+                                                                tint = semantic.overageFg,
+                                                                modifier = Modifier.size(12.dp),
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = if (model.isSessionLocked) "Locked" else model.activeSessionTitle,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (model.isSessionLocked) semantic.overageFg else semantic.infoFg,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
                                                 }
-                                                Text(
-                                                    text = if (model.isSessionLocked) "Locked" else model.activeSessionTitle,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (model.isSessionLocked) semantic.overageFg else semantic.infoFg,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                                val report = model.auditReadinessReport
+                                                Box(
+                                                    contentAlignment = Alignment.CenterEnd,
+                                                    modifier = Modifier
+                                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable { showAuditReadinessDialog = true }
+                                                        .testTag("stock_count_audit_check_button"),
+                                                ) {
+                                                    Surface(
+                                                        color = if (report.isReadyToLock) semantic.matchBg else semantic.overageBg,
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        border = BorderStroke(
+                                                            1.dp,
+                                                            if (report.isReadyToLock) {
+                                                                semantic.matchFg.copy(alpha = 0.35f)
+                                                            } else {
+                                                                semantic.overageFg.copy(alpha = 0.35f)
+                                                            },
+                                                        ),
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.AutoMirrored.Rounded.FactCheck,
+                                                                contentDescription = "Open Pre-Lock Audit Check",
+                                                                tint = if (report.isReadyToLock) semantic.matchFg else semantic.overageFg,
+                                                                modifier = Modifier.size(13.dp),
+                                                            )
+                                                            Text(
+                                                                text = "Audit Check",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (report.isReadyToLock) semantic.matchFg else semantic.overageFg,
+                                                                maxLines = 1,
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -497,7 +614,7 @@ fun StockCountScreen(
                                     },
                                     searchPlaceholder = "Search SKU or Item Name…",
                                     searchTestTag = "stock_count_search_input",
-                                    filteredCount = displayedItems.size,
+                                    filteredCount = model.totalFilteredCount,
                                     totalCount = sortedAllItems.size,
                                     selectionMode = false,
                                     allSelected = false,
@@ -562,7 +679,23 @@ fun StockCountScreen(
                                     )
                                 }
                             }
+                            if (model.hasMoreItems || model.isLoadingMore || model.isOfflineCacheEnd) {
+                                item(key = "stock_count_load_more", contentType = "pagination_footer") {
+                                    PaginationFooterRow(
+                                        shownCount = displayedItems.size,
+                                        totalLoadedCount = model.totalFilteredCount,
+                                        hasMoreItems = model.hasMoreItems,
+                                        isLoadingMore = model.isLoadingMore,
+                                        hasMoreLocal = model.hasMoreLocal,
+                                        isOfflineCacheEnd = model.isOfflineCacheEnd,
+                                        itemLabel = "SKUs",
+                                        testTagPrefix = "stock_count",
+                                        onLoadMore = onLoadMore,
+                                    )
+                                }
+                            }
                         }
+                    }
                     }
                 }
 
@@ -614,6 +747,26 @@ fun StockCountScreen(
                     )
                 }
 
+                if (showAuditReadinessDialog) {
+                    AuditReadinessDialog(
+                        report = model.auditReadinessReport,
+                        sessionTitle = model.activeSessionTitle,
+                        isSessionLocked = model.isSessionLocked,
+                        showLockAction = false,
+                        canBulkConfirmZero = model.isSupervisorOrOwner && !model.isSessionLocked,
+                        blindCountMode = model.blindCountMode,
+                        isMutating = isMutating,
+                        onShowPendingOnly = {
+                            onQuickStatusSelect(QuickCountStatusFilter.PENDING)
+                        },
+                        onInspectOrFixItem = { targetId ->
+                            countingItemId = targetId
+                        },
+                        onBulkConfirmZero = onBulkConfirmZero,
+                        onDismiss = { showAuditReadinessDialog = false },
+                    )
+                }
+
                 val activeCountingItem = remember(countingItemId, sortedAllItems) {
                     countingItemId?.let { id ->
                         sortedAllItems.firstOrNull { it.id == id }
@@ -629,20 +782,33 @@ fun StockCountScreen(
                         warehouses = model.warehouses,
                         isSaving = isMutating,
                         blindCountMode = model.blindCountMode,
+                        varianceTolerancePct = model.varianceTolerancePct,
+                        isWorkspaceOwner = model.isWorkspaceOwner,
+                        isSupervisorOrOwner = model.isSupervisorOrOwner,
                         isSessionLocked = model.isSessionLocked,
                         activeSessionTitle = model.activeSessionTitle,
+                        currentUserId = model.currentUserId,
                         onDismiss = { countingItemId = null },
-                        onSaveCount = { countedQty, goodQty, damagedQty, locationCounts, pkgSummary, notes, done ->
+                        onSaveCount = { countedQty, goodQty, damagedQty, locationCounts, initialLocationCounts, initialDamagedQty, pkgSummary, varianceReason, notes, done ->
                             onSavePhysicalCount(
                                 activeCountingItem,
                                 countedQty,
                                 goodQty,
                                 damagedQty,
                                 locationCounts,
+                                initialLocationCounts,
+                                initialDamagedQty,
                                 pkgSummary,
+                                varianceReason,
                                 notes,
                                 done,
                             )
+                        },
+                        onUpdateVarianceReason = { chosenReason ->
+                            onUpdateVarianceReason(activeCountingItem, chosenReason)
+                        },
+                        onVerifyRecount = { done ->
+                            onVerifyRecount(activeCountingItem, done)
                         },
                         onSaveBatch = { editingBatch, targetItem, batchNumber, rcvdDate, mfgDate, expDate, qty, uom, pkgSummary, notes, whId, whName, syncCount, done ->
                             onSaveBatch(
@@ -735,18 +901,27 @@ fun StockCountSheet(
     warehouses: List<Warehouse>,
     isSaving: Boolean,
     blindCountMode: Boolean = false,
+    varianceTolerancePct: Double = Workspace.DEFAULT_VARIANCE_TOLERANCE_PCT,
+    isWorkspaceOwner: Boolean = false,
+    isSupervisorOrOwner: Boolean = false,
     isSessionLocked: Boolean = false,
     activeSessionTitle: String = "Continuous Stocktake",
+    currentUserId: String = "",
     onDismiss: () -> Unit,
     onSaveCount: (
         countedQty: Double?,
         goodCountQty: Double?,
         damagedCountQty: Double?,
         locationCounts: List<LocationCountBreakdown>,
+        initialLocationCounts: List<LocationCountBreakdown>,
+        initialDamagedCountQty: Double?,
         packageSummary: String,
+        varianceReason: String,
         notes: String,
         onComplete: () -> Unit,
     ) -> Unit,
+    onUpdateVarianceReason: (String) -> Unit = {},
+    onVerifyRecount: (onComplete: () -> Unit) -> Unit = { it() },
     onSaveBatch: (
         editingBatch: StockBatch?,
         item: InventoryItem,
@@ -773,14 +948,21 @@ fun StockCountSheet(
             )
         )
     }
-    var goodText by remember(item.id, item.physicalCountQty, item.goodCountQty, item.damagedCountQty) {
+    var goodText by remember(item.id) {
         mutableStateOf(item.effectiveGoodCountQty?.let { formatQty(it) }.orEmpty())
     }
-    var damagedText by remember(item.id, item.physicalCountQty, item.goodCountQty, item.damagedCountQty) {
+    var damagedText by remember(item.id) {
         mutableStateOf(if (item.isCounted) formatQty(item.effectiveDamagedCountQty ?: 0.0) else "0")
     }
     var justSavedReveal by remember(item.id) { mutableStateOf(false) }
     var notesText by remember(item.id) { mutableStateOf(item.countNotes) }
+    var selectedVarianceReason by remember(item.id) {
+        mutableStateOf(item.varianceReason)
+    }
+    var isGoodDirty by remember(item.id) { mutableStateOf(false) }
+    var isDamagedDirty by remember(item.id) { mutableStateOf(false) }
+    var isNotesDirty by remember(item.id) { mutableStateOf(false) }
+    var isVarianceReasonDirty by remember(item.id) { mutableStateOf(false) }
     var autoSumBatches by remember(item.id) { mutableStateOf(true) }
     var showBatchDialog by remember { mutableStateOf(false) }
     var editingBatch by remember { mutableStateOf<StockBatch?>(null) }
@@ -788,6 +970,31 @@ fun StockCountSheet(
     var showLocationDialog by remember { mutableStateOf(false) }
     var editingLocationRow by remember { mutableStateOf<LocationDraftRow?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    val initialLocationSnapshot = remember(item.id) { item.locationCounts }
+    val initialDamagedSnapshot = remember(item.id) { item.effectiveDamagedCountQty ?: 0.0 }
+    var nowMillis by remember(item.id) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(item.id, item.lastCountedAt) {
+        nowMillis = System.currentTimeMillis()
+        while (true) {
+            delay(30_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+    val recentWorkerBanner = remember(
+        item.id,
+        item.countedByUid,
+        item.countedByName,
+        item.lastCountedAt,
+        item.isCounted,
+        currentUserId,
+        nowMillis,
+    ) {
+        formatRecentTeammateCountBanner(
+            item = item,
+            currentUserId = currentUserId,
+            nowMillis = nowMillis,
+        )
+    }
     var nextLocationKey by remember(item.id) { mutableIntStateOf(item.locationCounts.size + 1) }
     val locationRows = remember(item.id) {
         mutableStateListOf<LocationDraftRow>().apply {
@@ -805,10 +1012,18 @@ fun StockCountSheet(
             }
         }
     }
-    val batchTotal = remember(batches) { roundQty3(batches.sumOf { it.quantity }) }
-    val locationTotal by remember(item.id) {
-        derivedStateOf { roundQty3(locationRows.sumOf { parseDecimalOrNull(it.quantityText) ?: 0.0 }) }
+    val batchAggregate = remember(batches) {
+        computeAggregateAverageSummary(batches.map { it.quantity to it.packageSummary })
     }
+    val batchTotal = batchAggregate.totalQty
+    val locationAggregate by remember(item.id) {
+        derivedStateOf {
+            computeAggregateAverageSummary(
+                locationRows.map { (parseDecimalOrNull(it.quantityText) ?: 0.0) to it.packageSummary },
+            )
+        }
+    }
+    val locationTotal = locationAggregate.totalQty
     val warehouseTotals = remember(batches, item.warehouseName) {
         batches.groupBy { it.warehouseName.ifBlank { item.warehouseName.ifBlank { "Unassigned" } } }
             .entries
@@ -818,14 +1033,25 @@ fun StockCountSheet(
             .sortedByDescending { it.second }
     }
 
-    LaunchedEffect(item.physicalCountQty, item.goodCountQty, item.damagedCountQty, item.countNotes) {
-        if (item.physicalCountQty != null && !justSavedReveal) {
-            goodText = item.effectiveGoodCountQty?.let { formatQty(it) }.orEmpty()
-            damagedText = formatQty(item.effectiveDamagedCountQty ?: 0.0)
-            if (notesText.isBlank() && item.countNotes.isNotBlank()) {
-                notesText = item.countNotes
-            }
-        }
+    LaunchedEffect(item.id, item.physicalCountQty, item.goodCountQty, item.damagedCountQty, item.countNotes, item.varianceReason) {
+        val syncedDraft = reconcileStockCountDraftFromRemote(
+            item = item,
+            current = StockCountDraftState(
+                goodText = goodText,
+                damagedText = damagedText,
+                notesText = notesText,
+                selectedVarianceReason = selectedVarianceReason,
+                isGoodDirty = isGoodDirty,
+                isDamagedDirty = isDamagedDirty,
+                isNotesDirty = isNotesDirty,
+                isVarianceReasonDirty = isVarianceReasonDirty,
+            ),
+            justSavedReveal = justSavedReveal,
+        )
+        goodText = syncedDraft.goodText
+        damagedText = syncedDraft.damagedText
+        notesText = syncedDraft.notesText
+        selectedVarianceReason = syncedDraft.selectedVarianceReason
     }
 
     val parsedGoodQty = parseDecimalOrNull(goodText)
@@ -870,11 +1096,12 @@ fun StockCountSheet(
     val semantic = LocalErpSemanticColors.current
     val haptics = LocalHapticFeedback.current
     val sheetHPad = if (isCompactSheet) 12.dp else 16.dp
-    val actionHeight = if (isCompactSheet) 40.dp else 44.dp
+    val actionHeight = ErpTokens.ButtonHeight
     val resolvedUom = item.uom.ifBlank { "pcs" }
 
     ModalBottomSheet(
         onDismissRequest = { if (!isSaving) onDismiss() },
+        shape = ErpTokens.BottomSheetShape,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(
@@ -944,53 +1171,61 @@ fun StockCountSheet(
                         )
                     }
 
-                    if (hideSystemFigures) {
-                        Surface(
-                            color = semantic.infoBg,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.testTag("blind_mode_active_banner"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FlashlightTorchIconButton(
+                            testTag = "sheet_torch_button",
+                        )
+                        if (hideSystemFigures) {
+                            Surface(
+                                color = semantic.infoBg,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.testTag("blind_mode_active_banner"),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VisibilityOff,
-                                    contentDescription = "Blind Count Mode",
-                                    tint = semantic.infoFg,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = "Blind Mode",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = semantic.infoFg,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VisibilityOff,
+                                        contentDescription = "Blind Count Mode",
+                                        tint = semantic.infoFg,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "Blind Mode",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = semantic.infoFg,
+                                    )
+                                }
                             }
-                        }
-                    } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.testTag("sheet_erp_closing_badge"),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                horizontalAlignment = Alignment.End,
+                        } else {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.testTag("sheet_erp_closing_badge"),
                             ) {
-                                Text(
-                                    text = "ERP Bal.",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "${formatDisplayQty(item.inStockQty)} $resolvedUom",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp).tabularMono(),
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    horizontalAlignment = Alignment.End,
+                                ) {
+                                    Text(
+                                        text = "ERP Bal.",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "${formatDisplayQty(item.inStockQty)} $resolvedUom",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp).tabularMono(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1054,6 +1289,38 @@ fun StockCountSheet(
                                 fontWeight = FontWeight.Bold,
                                 color = semantic.overageFg,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                if (recentWorkerBanner != null) {
+                    Surface(
+                        color = semantic.infoBg,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, semantic.infoFg.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sheet_recent_worker_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Group,
+                                contentDescription = null,
+                                tint = semantic.infoFg,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = recentWorkerBanner,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = semantic.infoFg,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -1146,8 +1413,165 @@ fun StockCountSheet(
                                     )
                                 }
                             }
+                            if (liveStatus == CountVarianceStatus.SHORTAGE || liveStatus == CountVarianceStatus.OVERAGE) {
+                                val varianceReasonOptions = remember {
+                                    listOf(DropdownOption("", "No reason selected")) +
+                                        VarianceReasonCode.allLabels.map { DropdownOption(it, it) }
+                                }
+                                SearchableDropdownField(
+                                    label = "Variance Reason",
+                                    selectedLabel = selectedVarianceReason.ifBlank { "Select variance reason…" },
+                                    options = varianceReasonOptions,
+                                    selectedValue = selectedVarianceReason,
+                                    onSelect = { chosen ->
+                                        isVarianceReasonDirty = true
+                                        selectedVarianceReason = chosen
+                                        if (!isSessionLocked && !isSaving) {
+                                            onUpdateVarianceReason(chosen)
+                                        }
+                                    },
+                                    enabled = !isSessionLocked && !isSaving,
+                                    enableSearch = false,
+                                    compact = true,
+                                    fieldTestTag = "variance_reason_dropdown",
+                                )
+                            }
                         }
                     }
+                }
+
+                // Maker-Checker Recount Verification Banner / Clear Control (Supervisor / Owner Only)
+                if (!hideSystemFigures && item.recountRequired) {
+                    val canVerifyThisRecount = !isSessionLocked && !isSaving &&
+                        (isSupervisorOrOwner || isWorkspaceOwner)
+                    val variancePctValue = computeVariancePct(
+                        erpClosingQty = item.inStockQty,
+                        physicalCountQty = activeEffectiveQty ?: item.physicalCountQty ?: 0.0,
+                    )
+                    Surface(
+                        color = semantic.recountBg,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, semantic.recountBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sheet_recount_required_banner"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Flag,
+                                    contentDescription = "Recount required",
+                                    tint = semantic.recountFg,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "RECOUNT REQUIRED · ${formatDisplayQty(variancePctValue)}% Variance",
+                                        style = MaterialTheme.typography.labelSmall.tabularMono(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = semantic.recountFg,
+                                    )
+                                    Text(
+                                        text = "Exceeds ${formatQty(varianceTolerancePct)}% workspace tolerance. Double-check stock & approve.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = semantic.recountFg.copy(alpha = 0.9f),
+                                    )
+                                }
+                            }
+                            if (canVerifyThisRecount) {
+                                Button(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onVerifyRecount {}
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = semantic.recountFg),
+                                    shape = ErpTokens.ButtonShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(ErpTokens.ButtonHeight)
+                                        .testTag("verify_approve_recount_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VerifiedUser,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Verify & Approve Recount")
+                                }
+                            } else if (!isSessionLocked) {
+                                Text(
+                                    text = "Supervisor / Owner approval required to verify and clear this recount.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = semantic.recountFg,
+                                )
+                            }
+                        }
+                    }
+                } else if (!hideSystemFigures && item.recountVerifiedByName.isNotBlank()) {
+                    Surface(
+                        color = semantic.matchBg,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sheet_recount_verified_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = semantic.matchFg,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "Recount Verified & Approved by ${item.recountVerifiedByName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = semantic.matchFg,
+                            )
+                        }
+                    }
+                }
+
+                // Standardized Variance Reason Code selector (shown when Short/Extra & Blind Mode is off)
+                if (!justSavedReveal && !hideSystemFigures &&
+                    (liveStatus == CountVarianceStatus.SHORTAGE || liveStatus == CountVarianceStatus.OVERAGE)
+                ) {
+                    val varianceReasonOptions = remember {
+                        listOf(DropdownOption("", "No reason selected")) +
+                            VarianceReasonCode.allLabels.map { DropdownOption(it, it) }
+                    }
+                    SearchableDropdownField(
+                        label = "Variance Reason Code (${liveStatus.label})",
+                        selectedLabel = selectedVarianceReason.ifBlank { "Select reason for Short / Extra…" },
+                        options = varianceReasonOptions,
+                        selectedValue = selectedVarianceReason,
+                        onSelect = { chosen ->
+                            isVarianceReasonDirty = true
+                            selectedVarianceReason = chosen
+                            val persistImmediately = !isSessionLocked && !isSaving && item.isCounted &&
+                                ((countingMode == SheetCountingMode.BATCH_LOT && autoSumBatches) ||
+                                    countingMode == SheetCountingMode.LOCATION_WISE)
+                            if (persistImmediately) {
+                                onUpdateVarianceReason(chosen)
+                            }
+                        },
+                        enabled = !isSessionLocked && !isSaving,
+                        enableSearch = false,
+                        compact = true,
+                        fieldTestTag = "variance_reason_dropdown",
+                    )
                 }
 
                 when (countingMode) {
@@ -1175,8 +1599,19 @@ fun StockCountSheet(
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.Bold,
                                     )
+                                    val batchHeaderSummary = buildString {
+                                        append("Lot sum across depots: ${formatDisplayQty(batchTotal)} $resolvedUom")
+                                        if (batchAggregate.entryCount > 0) {
+                                            batchAggregate.avgPerEntry?.let { avgLot ->
+                                                append(" · Avg ${formatDisplayQty(avgLot)}/lot")
+                                            }
+                                            batchAggregate.avgWeightPerPkg?.let { avgPkg ->
+                                                append(" · ${formatDisplayQty(avgPkg)}/${batchAggregate.pkgTypeLabel}")
+                                            }
+                                        }
+                                    }
                                     Text(
-                                        text = "Lot sum across depots: ${formatDisplayQty(batchTotal)} $resolvedUom",
+                                        text = batchHeaderSummary,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -1240,6 +1675,7 @@ fun StockCountSheet(
                                 batches = batches,
                                 itemUom = resolvedUom,
                                 isReadOnly = isSessionLocked || isSaving,
+                                canDelete = !isSessionLocked && !isSaving && (isSupervisorOrOwner || isWorkspaceOwner),
                                 onEditBatch = { lot ->
                                     editingBatch = lot
                                     showBatchDialog = true
@@ -1299,6 +1735,64 @@ fun StockCountSheet(
                                 }
                             }
                         }
+
+                        if (!autoSumBatches) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = goodText,
+                                    onValueChange = { input ->
+                                        sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let {
+                                            isGoodDirty = true
+                                            goodText = it
+                                        }
+                                    },
+                                    enabled = !isSessionLocked && !isSaving,
+                                    label = { Text("Good Usable Qty ($resolvedUom)") },
+                                    placeholder = { Text("0") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("good_count_input"),
+                                )
+                                OutlinedTextField(
+                                    value = damagedText,
+                                    onValueChange = { input ->
+                                        sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let {
+                                            isDamagedDirty = true
+                                            damagedText = it
+                                        }
+                                    },
+                                    enabled = !isSessionLocked && !isSaving,
+                                    label = { Text("Damaged / Hold ($resolvedUom)") },
+                                    placeholder = { Text("0") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("damaged_count_input"),
+                                )
+                            }
+                            OutlinedTextField(
+                                value = notesText,
+                                onValueChange = {
+                                    if (it.length <= 300) {
+                                        isNotesDirty = true
+                                        notesText = it
+                                    }
+                                },
+                                enabled = !isSessionLocked && !isSaving,
+                                label = { Text("Audit Notes (optional)") },
+                                placeholder = { Text("Manual physical count or batch override note") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("count_notes_input"),
+                            )
+                        }
                     }
 
                     SheetCountingMode.LOCATION_WISE -> {
@@ -1325,12 +1819,21 @@ fun StockCountSheet(
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.Bold,
                                     )
+                                    val locationHeaderSummary = if (locationRows.isEmpty()) {
+                                        "Split count across racks, zones, or depots"
+                                    } else {
+                                        buildString {
+                                            append("Location sum: ${formatDisplayQty(locationTotal)} $resolvedUom")
+                                            locationAggregate.avgPerEntry?.let { avgBin ->
+                                                append(" · Avg ${formatDisplayQty(avgBin)}/bin")
+                                            }
+                                            locationAggregate.avgWeightPerPkg?.let { avgPkg ->
+                                                append(" · ${formatDisplayQty(avgPkg)}/${locationAggregate.pkgTypeLabel}")
+                                            }
+                                        }
+                                    }
                                     Text(
-                                        text = if (locationRows.isEmpty()) {
-                                            "Split count across racks, zones, or depots"
-                                        } else {
-                                            "Location sum: ${formatDisplayQty(locationTotal)} $resolvedUom"
-                                        },
+                                        text = locationHeaderSummary,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -1358,12 +1861,29 @@ fun StockCountSheet(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = "No rack/bin locations counted yet. Tap \"Add Location\" to enter quantities per rack, bin, or depot with the package multiplier.",
+                                    text = "No rack/bin locations counted yet. Enter Good Usable Qty directly below, or tap \"Add Location\" to split counts across racks, bins, or depots.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(12.dp),
                                 )
                             }
+                            OutlinedTextField(
+                                value = goodText,
+                                onValueChange = { input ->
+                                    sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let {
+                                        isGoodDirty = true
+                                        goodText = it
+                                    }
+                                },
+                                enabled = !isSessionLocked && !isSaving,
+                                label = { Text("Good Usable Qty ($resolvedUom)") },
+                                placeholder = { Text("0") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("good_count_input"),
+                            )
                         } else {
                             CompactItemLocationsTable(
                                 locationRows = locationRows,
@@ -1378,6 +1898,7 @@ fun StockCountSheet(
                                     val newSum = roundQty3(
                                         locationRows.sumOf { parseDecimalOrNull(it.quantityText) ?: 0.0 }
                                     )
+                                    isGoodDirty = true
                                     goodText = if (locationRows.isEmpty()) "" else formatQty(newSum)
                                 },
                             )
@@ -1391,6 +1912,7 @@ fun StockCountSheet(
                                 value = damagedText,
                                 onValueChange = { input ->
                                     sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let {
+                                        isDamagedDirty = true
                                         damagedText = it
                                     }
                                 },
@@ -1405,7 +1927,12 @@ fun StockCountSheet(
                             )
                             OutlinedTextField(
                                 value = notesText,
-                                onValueChange = { if (it.length <= 300) notesText = it },
+                                onValueChange = {
+                                    if (it.length <= 300) {
+                                        isNotesDirty = true
+                                        notesText = it
+                                    }
+                                },
                                 enabled = !isSessionLocked && !isSaving,
                                 label = { Text("Audit Notes (optional)") },
                                 placeholder = { Text("Location breakdown verified") },
@@ -1432,33 +1959,29 @@ fun StockCountSheet(
                 ) {
                     when {
                         justSavedReveal -> {
-                            Button(
+                            ErpPrimaryButton(
                                 onClick = onDismiss,
-                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(actionHeight)
                                     .testTag("blind_reveal_done_button"),
                             ) {
-                                Text("Done & Close")
+                                Text("Done & Close", style = MaterialTheme.typography.labelLarge)
                             }
                         }
 
-                        countingMode == SheetCountingMode.BATCH_LOT -> {
-                            OutlinedButton(
+                        countingMode == SheetCountingMode.BATCH_LOT && autoSumBatches -> {
+                            ErpSecondaryButton(
                                 onClick = onDismiss,
                                 enabled = !isSaving,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(actionHeight),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Done & Close")
+                                Text("Done & Close", style = MaterialTheme.typography.labelLarge)
                             }
                         }
 
                         else -> {
-                            val canSaveCurrent = activeEffectiveQty != null && !hasIncompleteLocation
+                            val canSaveCurrent = activeEffectiveQty != null &&
+                                (countingMode != SheetCountingMode.LOCATION_WISE || !hasIncompleteLocation)
                             CountSheetActionRow(
                                 item = item,
                                 isSessionLocked = isSessionLocked,
@@ -1467,19 +1990,23 @@ fun StockCountSheet(
                                 onClear = { showClearConfirm = true },
                                 onDismiss = onDismiss,
                                 onSave = {
-                                    val cleanedLocations = locationRows
-                                        .filter { it.locationName.trim().isNotBlank() }
-                                        .map { row ->
-                                            LocationCountBreakdown(
-                                                locationName = row.locationName.trim(),
-                                                warehouseId = row.warehouseId,
-                                                warehouseName = row.warehouseName,
-                                                quantity = parseDecimalOrNull(row.quantityText) ?: 0.0,
-                                                uom = resolvedUom,
-                                                packageSummary = row.packageSummary.trim(),
-                                            )
-                                        }
-                                    val finalGoodQty = if (locationRows.isNotEmpty()) {
+                                    val cleanedLocations = if (countingMode == SheetCountingMode.LOCATION_WISE) {
+                                        locationRows
+                                            .filter { it.locationName.trim().isNotBlank() }
+                                            .map { row ->
+                                                LocationCountBreakdown(
+                                                    locationName = row.locationName.trim(),
+                                                    warehouseId = row.warehouseId,
+                                                    warehouseName = row.warehouseName,
+                                                    quantity = parseDecimalOrNull(row.quantityText) ?: 0.0,
+                                                    uom = resolvedUom,
+                                                    packageSummary = row.packageSummary.trim(),
+                                                )
+                                            }
+                                    } else {
+                                        item.locationCounts
+                                    }
+                                    val finalGoodQty = if (countingMode == SheetCountingMode.LOCATION_WISE && locationRows.isNotEmpty()) {
                                         locationTotal
                                     } else {
                                         resolvedGoodQty
@@ -1489,18 +2016,32 @@ fun StockCountSheet(
                                     } else {
                                         null
                                     }
-                                    val combinedPkgSummary = cleanedLocations
-                                        .mapNotNull { loc ->
-                                            loc.packageSummary.takeIf { it.isNotBlank() }?.let { "${loc.locationName}: $it" }
-                                        }
-                                        .joinToString(" | ")
-                                        .take(300)
+                                    val combinedPkgSummary = if (countingMode == SheetCountingMode.LOCATION_WISE) {
+                                        cleanedLocations
+                                            .mapNotNull { loc ->
+                                                loc.packageSummary.takeIf { it.isNotBlank() }?.let { "${loc.locationName}: $it" }
+                                            }
+                                            .joinToString(" | ")
+                                            .take(300)
+                                    } else {
+                                        item.packageSummary
+                                    }
+                                    val finalVarianceReason = if (liveStatus == CountVarianceStatus.SHORTAGE ||
+                                        liveStatus == CountVarianceStatus.OVERAGE
+                                    ) {
+                                        selectedVarianceReason.trim()
+                                    } else {
+                                        ""
+                                    }
                                     onSaveCount(
                                         finalTotalQty,
                                         if (finalTotalQty != null) finalGoodQty else null,
                                         if (finalTotalQty != null) resolvedDamagedQty else null,
                                         cleanedLocations,
+                                        initialLocationSnapshot,
+                                        initialDamagedSnapshot,
                                         combinedPkgSummary,
+                                        finalVarianceReason,
                                         notesText.trim(),
                                     ) {
                                         if (blindCountMode) {
@@ -1521,32 +2062,45 @@ fun StockCountSheet(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { if (!isSaving) showClearConfirm = false },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Clear count for ${item.sku}?") },
             text = {
                 Text("This resets Physical Count and removes location-wise counts for ${item.name} until recounted. Existing Count History snapshots remain preserved.")
             },
             confirmButton = {
-                Button(
+                ErpDangerButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         showClearConfirm = false
-                        onSaveCount(null, null, null, emptyList(), "", notesText.trim()) {
+                        selectedVarianceReason = ""
+                        onSaveCount(
+                            null,
+                            null,
+                            null,
+                            emptyList(),
+                            initialLocationSnapshot,
+                            initialDamagedSnapshot,
+                            "",
+                            "",
+                            notesText.trim(),
+                        ) {
                             onDismiss()
                         }
                     },
                     enabled = !isSaving,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("confirm_clear_physical_count_button"),
                 ) {
-                    Text("Clear Count")
+                    Text("Clear Count", style = MaterialTheme.typography.labelLarge)
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { showClearConfirm = false },
                     enabled = !isSaving,
+                    shape = ErpTokens.ButtonShape,
                 ) {
-                    Text("Keep")
+                    Text("Keep", style = MaterialTheme.typography.labelLarge)
                 }
             },
         )
@@ -1590,6 +2144,7 @@ fun StockCountSheet(
                 val newSum = roundQty3(
                     locationRows.sumOf { parseDecimalOrNull(it.quantityText) ?: 0.0 }
                 )
+                isGoodDirty = true
                 goodText = formatQty(newSum)
                 showLocationDialog = false
                 editingLocationRow = null
@@ -1603,14 +2158,15 @@ fun StockCountSheet(
             availableItems = listOf(item),
             preselectedItem = item,
             warehouses = warehouses,
+            existingBatches = batches,
             isSaving = isSaving,
             onDismiss = {
                 showBatchDialog = false
                 editingBatch = null
             },
-            onSave = { targetItem, batchNo, rcvdDate, mfgDate, expDate, qty, uom, pkgSummary, notes, whId, whName ->
+            onSave = { resolvedEditingBatch, targetItem, batchNo, rcvdDate, mfgDate, expDate, qty, uom, pkgSummary, notes, whId, whName ->
                 onSaveBatch(
-                    editingBatch,
+                    resolvedEditingBatch,
                     targetItem,
                     batchNo,
                     rcvdDate,
@@ -1634,6 +2190,8 @@ fun StockCountSheet(
     deletingBatch?.let { target ->
         AlertDialog(
             onDismissRequest = { deletingBatch = null },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Delete batch ${target.batchNumber}?") },
             text = {
                 Text(
@@ -1645,20 +2203,19 @@ fun StockCountSheet(
                 )
             },
             confirmButton = {
-                Button(
+                ErpDangerButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onDeleteBatch(target, autoSumBatches)
                         deletingBatch = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                 ) {
-                    Text("Delete")
+                    Text("Delete", style = MaterialTheme.typography.labelLarge)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingBatch = null }) {
-                    Text("Cancel")
+                TextButton(onClick = { deletingBatch = null }, shape = ErpTokens.ButtonShape) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge)
                 }
             },
         )
@@ -1765,6 +2322,7 @@ private fun SheetLiveReconciliationStrip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactItemLocationsTable(
     locationRows: List<LocationDraftRow>,
@@ -1773,8 +2331,11 @@ private fun CompactItemLocationsTable(
     onEditLocation: (LocationDraftRow) -> Unit,
     onDeleteLocation: (Int) -> Unit,
 ) {
-    val totalLocationSum = remember(locationRows.toList()) {
-        roundQty3(locationRows.sumOf { parseDecimalOrNull(it.quantityText) ?: 0.0 })
+    val rowsSnapshot = locationRows.toList()
+    val locationAggregate = remember(rowsSnapshot) {
+        computeAggregateAverageSummary(
+            rowsSnapshot.map { (parseDecimalOrNull(it.quantityText) ?: 0.0) to it.packageSummary },
+        )
     }
     val horizontalScrollState = rememberScrollState()
     val bodyScrollState = rememberScrollState()
@@ -1793,7 +2354,6 @@ private fun CompactItemLocationsTable(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val availableWidth = maxWidth.coerceAtLeast(240.dp)
-            val rowsSnapshot = locationRows.toList()
             val colMetrics = remember(rowsSnapshot, itemUom, availableWidth, composeDensity) {
                 val hPad = 16.dp
                 val colGap = 6.dp
@@ -1936,7 +2496,7 @@ private fun CompactItemLocationsTable(
                                 .heightIn(min = 48.dp)
                                 .background(rowBg)
                                 .clickable(enabled = !isReadOnly) { onEditLocation(row) }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .padding(horizontal = 8.dp)
                                 .testTag("location_row_$idx"),
                         ) {
                             Text(
@@ -1947,11 +2507,15 @@ private fun CompactItemLocationsTable(
                                 ),
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.width(locColWidth),
+                                modifier = Modifier
+                                    .width(locColWidth)
+                                    .padding(vertical = 6.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Column(
-                                modifier = Modifier.width(depotColWidth),
+                                modifier = Modifier
+                                    .width(depotColWidth)
+                                    .padding(vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
@@ -1994,7 +2558,7 @@ private fun CompactItemLocationsTable(
                                     onClick = { onEditLocation(row) },
                                     enabled = !isReadOnly,
                                     modifier = Modifier
-                                        .size(29.dp)
+                                        .size(width = 29.dp, height = 48.dp)
                                         .testTag("sheet_location_edit_${row.key}"),
                                 ) {
                                     Icon(
@@ -2008,7 +2572,7 @@ private fun CompactItemLocationsTable(
                                     onClick = { onDeleteLocation(idx) },
                                     enabled = !isReadOnly,
                                     modifier = Modifier
-                                        .size(29.dp)
+                                        .size(width = 29.dp, height = 48.dp)
                                         .testTag("remove_location_row_$idx"),
                                 ) {
                                     Icon(
@@ -2033,31 +2597,76 @@ private fun CompactItemLocationsTable(
                     thickness = 0.5.dp,
                     color = MaterialTheme.colorScheme.outline,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
                         .padding(horizontal = 8.dp, vertical = 8.dp)
                         .testTag("sheet_location_total_sum_footer"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = "TOTAL LOCATION SUM (${locationRows.size} ${if (locationRows.size == 1) "bin" else "bins"})",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "${formatDisplayQty(totalLocationSum)} $itemUom",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp).tabularMono(),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "TOTAL LOCATION SUM (${locationAggregate.entryCount} ${if (locationAggregate.entryCount == 1) "bin" else "bins"})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${formatDisplayQty(locationAggregate.totalQty)} $itemUom",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp).tabularMono(),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
+                    }
+                    if (locationAggregate.entryCount > 0) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            locationAggregate.avgPerEntry?.let { avgBin ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.testTag("sheet_location_avg_per_bin_badge"),
+                                ) {
+                                    Text(
+                                        text = "Avg / Bin: ${formatDisplayQty(avgBin)} $itemUom",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp).tabularMono(),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            locationAggregate.avgWeightPerPkg?.let { avgPkg ->
+                                Surface(
+                                    color = semantic.matchBg,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(0.5.dp, semantic.matchFg.copy(alpha = 0.35f)),
+                                    modifier = Modifier.testTag("sheet_location_avg_pkg_weight_badge"),
+                                ) {
+                                    Text(
+                                        text = "Avg Wt: ${formatDisplayQty(avgPkg)} $itemUom / ${locationAggregate.pkgTypeLabel} (${formatQty(locationAggregate.totalPkgCount)} ${locationAggregate.pkgTypeLabel})",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp).tabularMono(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = semantic.matchFg,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2123,13 +2732,14 @@ private fun LocationFormDialog(
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
+            shape = ErpTokens.DialogShape,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 16.dp)
+                .padding(horizontal = 10.dp, vertical = 16.dp)
                 .widthIn(max = 560.dp)
                 .heightIn(max = 680.dp)
+                .erpSoftCardShadow(shape = ErpTokens.DialogShape, elevation = 4.dp)
                 .testTag("location_form_dialog"),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -2260,7 +2870,6 @@ private fun LocationFormDialog(
                                 sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
                                     quantityText = clean
                                     packageSummary = ""
-                                    calcClearSignal++
                                 }
                             },
                             label = { Text("Location Qty ($resolvedUom) *") },
@@ -2310,20 +2919,17 @@ private fun LocationFormDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedButton(
+                    ErpSecondaryButton(
                         onClick = onDismiss,
                         enabled = !isSaving,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Text("Cancel")
+                        Text("Cancel", style = MaterialTheme.typography.labelLarge)
                     }
-                    Button(
+                    ErpPrimaryButton(
                         onClick = {
                             onSave(
                                 locationName.trim(),
@@ -2334,13 +2940,14 @@ private fun LocationFormDialog(
                             )
                         },
                         enabled = canSave,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1.3f)
-                            .height(42.dp)
                             .testTag("location_dialog_save_button"),
                     ) {
-                        Text(if (editingRow == null) "Add Location" else "Update Location")
+                        Text(
+                            text = if (editingRow == null) "Add Location" else "Update Location",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
                     }
                 }
             }
@@ -2358,48 +2965,88 @@ private fun CountSheetActionRow(
     onDismiss: () -> Unit,
     onSave: () -> Unit,
 ) {
-    val actionHeight = if (LocalDisplayDensity.current == DisplayDensity.COMPACT) 40.dp else 44.dp
+    val actionHeight = ErpTokens.ButtonHeight
     val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (item.isCounted && !isSessionLocked) {
             TextButton(
                 onClick = onClear,
                 enabled = !isSaving,
+                shape = ErpTokens.ButtonShape,
                 modifier = Modifier
                     .height(actionHeight)
                     .testTag("clear_physical_count_button"),
             ) {
-                Text("Clear", color = MaterialTheme.colorScheme.error)
+                Text("Clear", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.error)
             }
         }
-        OutlinedButton(
+        ErpSecondaryButton(
             onClick = onDismiss,
             enabled = !isSaving,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-                .weight(1f)
-                .height(actionHeight),
+            modifier = Modifier.weight(1f),
         ) {
-            Text(if (isSessionLocked) "Close" else "Cancel")
+            Text(if (isSessionLocked) "Close" else "Cancel", style = MaterialTheme.typography.labelLarge)
         }
         if (!isSessionLocked) {
-            Button(
+            ErpPrimaryButton(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onSave()
                 },
                 enabled = !isSaving && canSave,
-                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .weight(1.3f)
-                    .height(actionHeight)
                     .testTag("save_physical_count_button"),
             ) {
-                Text(if (isSaving) "Saving…" else "Save & Log")
+                Text(if (isSaving) "Saving…" else "Save & Log", style = MaterialTheme.typography.labelLarge)
             }
         }
     }
 }
+
+internal data class StockCountDraftState(
+    val goodText: String,
+    val damagedText: String,
+    val notesText: String,
+    val selectedVarianceReason: String,
+    val isGoodDirty: Boolean,
+    val isDamagedDirty: Boolean,
+    val isNotesDirty: Boolean,
+    val isVarianceReasonDirty: Boolean,
+)
+
+internal fun reconcileStockCountDraftFromRemote(
+    item: InventoryItem,
+    current: StockCountDraftState,
+    justSavedReveal: Boolean,
+): StockCountDraftState {
+    if (item.physicalCountQty == null || justSavedReveal) {
+        return current
+    }
+    return current.copy(
+        goodText = if (!current.isGoodDirty) {
+            item.effectiveGoodCountQty?.let { formatQty(it) }.orEmpty()
+        } else {
+            current.goodText
+        },
+        damagedText = if (!current.isDamagedDirty) {
+            formatQty(item.effectiveDamagedCountQty ?: 0.0)
+        } else {
+            current.damagedText
+        },
+        notesText = if (!current.isNotesDirty && current.notesText.isBlank() && item.countNotes.isNotBlank()) {
+            item.countNotes
+        } else {
+            current.notesText
+        },
+        selectedVarianceReason = if (!current.isVarianceReasonDirty) {
+            item.varianceReason
+        } else {
+            current.selectedVarianceReason
+        },
+    )
+}
+

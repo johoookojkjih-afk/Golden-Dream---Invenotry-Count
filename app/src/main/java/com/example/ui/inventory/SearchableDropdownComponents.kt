@@ -53,6 +53,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.util.TableColumnPreferences
 
 data class DropdownOption<T>(
@@ -279,21 +281,21 @@ fun <T> CompactFilterDropdown(
         Surface(
             onClick = { expanded = true },
             color = if (isActiveFilter) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                MaterialTheme.colorScheme.primaryContainer
             } else {
                 MaterialTheme.colorScheme.surface
             },
-            shape = RoundedCornerShape(12.dp),
+            shape = ErpTokens.ButtonShape,
             border = BorderStroke(
                 width = 1.dp,
                 color = if (isActiveFilter) {
                     MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                 } else {
-                    MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                    MaterialTheme.colorScheme.outline
                 },
             ),
             modifier = Modifier
-                .heightIn(min = 40.dp)
+                .heightIn(min = ErpTokens.ButtonHeight)
                 .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier),
         ) {
             Row(
@@ -384,10 +386,10 @@ fun ColumnsPickerButton(
 ) {
     OutlinedButton(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 10.dp, vertical = 0.dp),
+        shape = ErpTokens.ButtonShape,
+        contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 12.dp, vertical = 0.dp),
         modifier = modifier
-            .heightIn(min = if (compact) 40.dp else 44.dp)
+            .heightIn(min = if (compact) 44.dp else ErpTokens.ButtonHeight)
             .testTag(testTag),
     ) {
         Icon(
@@ -419,6 +421,8 @@ fun <T : Enum<T>> ColumnVisibilityDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = ErpTokens.DialogShape,
+        containerColor = MaterialTheme.colorScheme.surface,
         icon = {
             Icon(
                 imageVector = Icons.Rounded.ViewColumn,
@@ -481,19 +485,20 @@ fun <T : Enum<T>> ColumnVisibilityDialog(
             }
         },
         confirmButton = {
-            Button(
+            ErpPrimaryButton(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("columns_dialog_done_button"),
             ) {
-                Text("Done")
+                Text("Done", style = MaterialTheme.typography.labelLarge)
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onResetDefault,
+                shape = ErpTokens.ButtonShape,
                 modifier = Modifier.testTag("columns_dialog_reset_button"),
             ) {
-                Text("Reset Default")
+                Text("Reset Default", style = MaterialTheme.typography.labelLarge)
             }
         },
     )

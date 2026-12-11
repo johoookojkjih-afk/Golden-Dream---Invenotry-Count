@@ -73,8 +73,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.Warehouse
 import com.example.ui.theme.DisplayDensity
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpDangerButton
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalDisplayDensity
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.erpSoftCardShadow
+import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.ui.theme.tabularMono
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import com.example.util.QuantityAndSortUtils.roundQty3
@@ -98,6 +105,8 @@ fun WarehousesScreen(
     onViewWarehouseInventory: (Warehouse) -> Unit,
     showAddDialogExternal: Boolean,
     onDismissAddDialogExternal: () -> Unit,
+    onRefresh: () -> Unit = {},
+    onLoadMore: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var editingWarehouse by remember { mutableStateOf<Warehouse?>(null) }
@@ -125,10 +134,11 @@ fun WarehousesScreen(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = uiState.message,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
+                    SyncErrorStateCard(
+                        title = "Unable to Load Warehouses",
+                        message = uiState.message,
+                        onRetry = onRefresh,
+                        modifier = Modifier.widthIn(max = 460.dp),
                     )
                 }
             }
@@ -136,11 +146,13 @@ fun WarehousesScreen(
             is UiState.Success -> {
                 val model = uiState.data
                 val displayDensity = LocalDisplayDensity.current
-                val horizontalPad = 8.dp
-                val sectionGap = 8.dp
+                val layout = rememberErpLayoutMetrics()
+                val horizontalPad = layout.screenHorizontalPad
+                val sectionGap = layout.elementGap
                 val totalWarehouses = model.warehouses.size
                 val assignedSkus = model.itemCountByWarehouse.values.sum()
                 val totalUnits = roundQty3(model.stockUnitsByWarehouse.values.sum())
+                val canManageWarehouses = model.isSupervisorOrOwner
 
                 BoxWithConstraints(
                     modifier = Modifier
@@ -154,14 +166,25 @@ fun WarehousesScreen(
                         stockUnitsByWarehouse = model.stockUnitsByWarehouse,
                         availableWidth = availableTableWidth,
                         density = displayDensity,
+                        showActions = canManageWarehouses,
                     )
                     val tableScrollState = rememberScrollState()
 
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = layout.screenTopPad, bottom = 96.dp),
                         verticalArrangement = Arrangement.Top,
                     ) {
+                    if (model.syncErrorMessage != null) {
+                        item(key = "wh_sync_error_banner", contentType = "sync_error_banner") {
+                            AuxiliarySyncErrorBanner(
+                                warehousesError = model.syncErrorMessage,
+                                onRetry = onRefresh,
+                                modifier = Modifier.padding(bottom = sectionGap),
+                            )
+                        }
+                    }
+
                     item(key = "wh_header_metrics", contentType = "metrics_row") {
                         Row(
                             modifier = Modifier
@@ -214,14 +237,16 @@ fun WarehousesScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Button(
-                                onClick = { showCreateDialog = true },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.testTag("add_warehouse_button"),
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text("Add Warehouse")
+                            if (canManageWarehouses) {
+                                ErpPrimaryButton(
+                                    onClick = { showCreateDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                    modifier = Modifier.testTag("add_warehouse_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Add Warehouse")
+                                }
                             }
                         }
                     }
@@ -231,9 +256,17 @@ fun WarehousesScreen(
                             ErpEmptyState(
                                 icon = Icons.Rounded.Warehouse,
                                 title = "No warehouses configured",
-                                subtitle = "Create your first physical warehouse or store to organize inventory locations across your team.",
-                                actionLabel = "Create Warehouse",
-                                onAction = { showCreateDialog = true },
+                                subtitle = if (canManageWarehouses) {
+                                    "Create your first physical warehouse or store to organize inventory locations across your team."
+                                } else {
+                                    "Ask a workspace Supervisor or Owner to configure warehouse locations."
+                                },
+                                actionLabel = if (canManageWarehouses) "Create Warehouse" else null,
+                                onAction = if (canManageWarehouses) {
+                                    { showCreateDialog = true }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     } else {
@@ -251,7 +284,7 @@ fun WarehousesScreen(
                         ) { index, warehouse ->
                             val skuCount = model.itemCountByWarehouse[warehouse.id] ?: 0
                             val unitCount = model.stockUnitsByWarehouse[warehouse.id] ?: 0.0
-                            val canDelete = model.warehouses.size > 1 || skuCount == 0
+                            val canDelete = canManageWarehouses && (model.warehouses.size > 1 || skuCount == 0)
                             val onViewClick = remember(warehouse.id) { { onViewWarehouseInventory(warehouse) } }
                             val onEditClick = remember(warehouse.id) { { editingWarehouse = warehouse } }
                             val onDeleteClick = remember(warehouse.id) { { deletingWarehouse = warehouse } }
@@ -268,6 +301,22 @@ fun WarehousesScreen(
                                 onViewStock = onViewClick,
                                 onEdit = onEditClick,
                                 onDelete = onDeleteClick,
+                            )
+                        }
+                    }
+
+                    if (model.hasMoreItems || model.isLoadingMore || model.isOfflineCacheEnd) {
+                        item(key = "warehouses_load_more", contentType = "pagination_footer") {
+                            PaginationFooterRow(
+                                shownCount = model.loadedSkusCount,
+                                totalLoadedCount = model.loadedSkusCount,
+                                hasMoreItems = model.hasMoreItems,
+                                isLoadingMore = model.isLoadingMore,
+                                hasMoreLocal = false,
+                                isOfflineCacheEnd = model.isOfflineCacheEnd,
+                                itemLabel = "loaded SKUs",
+                                testTagPrefix = "warehouses",
+                                onLoadMore = onLoadMore,
                             )
                         }
                     }
@@ -304,6 +353,7 @@ fun WarehousesScreen(
         val skuCount = (uiState as? UiState.Success)?.data?.itemCountByWarehouse?.get(wh.id) ?: 0
         AlertDialog(
             onDismissRequest = { deletingWarehouse = null },
+            shape = ErpTokens.DialogShape,
             title = { Text("Delete ${wh.name}?") },
             text = {
                 Text(
@@ -315,13 +365,12 @@ fun WarehousesScreen(
                 )
             },
             confirmButton = {
-                Button(
+                ErpDangerButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         deletingWarehouse = null
                         onDeleteWarehouse(wh)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                 ) {
                     Text("Delete")
                 }
@@ -342,14 +391,11 @@ private fun WarehouseStatCard(
     accentColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
@@ -389,9 +435,10 @@ data class WarehouseTableColumnMetrics(
 fun computeWarehouseTableMetrics(
     availableWidth: Dp,
     density: DisplayDensity,
+    showActions: Boolean = true,
 ): WarehouseTableColumnMetrics {
     val isCompact = density == DisplayDensity.COMPACT || availableWidth < 370.dp
-    val rowHeight = if (isCompact) 44.dp else 48.dp
+    val rowHeight = 48.dp
     val headerHeight = if (isCompact) 32.dp else 36.dp
     val cellPad = if (isCompact) 3.dp else 5.dp
     val codeWidth = if (isCompact) 62.dp else 74.dp
@@ -399,7 +446,7 @@ fun computeWarehouseTableMetrics(
     val locationWidth = if (isCompact) 76.dp else 96.dp
     val skuCountWidth = if (isCompact) 38.dp else 46.dp
     val totalQtyWidth = if (isCompact) 76.dp else 88.dp
-    val actionsWidth = if (isCompact) 66.dp else 76.dp
+    val actionsWidth = if (showActions) (if (isCompact) 96.dp else 100.dp) else 0.dp
 
     val baseMinWidth = (cellPad * 2) +
         codeWidth +
@@ -433,9 +480,10 @@ private fun rememberFittedWarehouseTableMetrics(
     stockUnitsByWarehouse: Map<String, Double>,
     availableWidth: Dp,
     density: DisplayDensity,
+    showActions: Boolean = true,
 ): WarehouseTableColumnMetrics {
-    val base = remember(availableWidth, density) {
-        computeWarehouseTableMetrics(availableWidth, density)
+    val base = remember(availableWidth, density, showActions) {
+        computeWarehouseTableMetrics(availableWidth, density, showActions)
     }
     if (warehouses.isEmpty()) return base
 
@@ -484,12 +532,13 @@ private fun WarehousesTableHeader(
     metrics: WarehouseTableColumnMetrics,
     horizontalScrollState: ScrollState,
 ) {
-    val headerShape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+    val headerShape = RoundedCornerShape(topStart = ErpTokens.CardRadius, topEnd = ErpTokens.CardRadius)
     val headerFont = if (metrics.isCompact) 9.sp else 10.sp
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .erpSoftCardShadow(shape = headerShape)
             .clip(headerShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(
@@ -560,15 +609,17 @@ private fun WarehousesTableHeader(
                     .width(metrics.totalQtyWidth)
                     .padding(horizontal = 3.dp),
             )
-            Text(
-                text = "ACT",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = headerFont),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                modifier = Modifier.width(metrics.actionsWidth),
-            )
+            if (metrics.actionsWidth > 0.dp) {
+                Text(
+                    text = "ACT",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = headerFont),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier.width(metrics.actionsWidth),
+                )
+            }
         }
     }
 }
@@ -595,7 +646,11 @@ private fun WarehouseTableRow(
     }
     val cellFont = if (metrics.isCompact) 9.5.sp else 10.5.sp
     val nameFont = if (metrics.isCompact) 10.sp else 11.sp
-    val rowShape = if (isLastRow) RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp) else RoundedCornerShape(0.dp)
+    val rowShape = if (isLastRow) {
+        RoundedCornerShape(bottomStart = ErpTokens.CardRadius, bottomEnd = ErpTokens.CardRadius)
+    } else {
+        RoundedCornerShape(0.dp)
+    }
     val borderColor = if (warehouse.isDefault) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
     } else {
@@ -729,39 +784,41 @@ private fun WarehouseTableRow(
                     .padding(horizontal = 3.dp),
             )
 
-            // Col 6: Compact Edit + Delete Actions
-            val btnSize = if (metrics.isCompact) 32.dp else 36.dp
-            Row(
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.width(metrics.actionsWidth),
-            ) {
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier
-                        .size(btnSize)
-                        .testTag("edit_warehouse_${warehouse.id}"),
+            // Col 6: Accessible 48dp Edit + Delete Actions (Supervisor / Owner only)
+            if (metrics.actionsWidth > 0.dp) {
+                val btnSize = 48.dp
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.width(metrics.actionsWidth),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "Modify ${warehouse.name}",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-                if (canDelete) {
                     IconButton(
-                        onClick = onDelete,
+                        onClick = onEdit,
                         modifier = Modifier
                             .size(btnSize)
-                            .testTag("delete_warehouse_${warehouse.id}"),
+                            .testTag("edit_warehouse_${warehouse.id}"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete ${warehouse.name}",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(15.dp),
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Modify ${warehouse.name}",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
                         )
+                    }
+                    if (canDelete) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .size(btnSize)
+                                .testTag("delete_warehouse_${warehouse.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete ${warehouse.name}",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -811,13 +868,14 @@ private fun WarehouseFormDialog(
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
+            shape = ErpTokens.DialogShape,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 16.dp)
                 .widthIn(max = 560.dp)
                 .heightIn(max = 640.dp)
+                .erpSoftCardShadow(shape = ErpTokens.DialogShape, elevation = 4.dp)
                 .testTag("warehouse_form_dialog"),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -970,17 +1028,14 @@ private fun WarehouseFormDialog(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(
+                    ErpSecondaryButton(
                         onClick = onDismiss,
                         enabled = !isSaving,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text("Cancel")
                     }
-                    Button(
+                    ErpPrimaryButton(
                         onClick = {
                             onSave(
                                 code.trim().uppercase(),
@@ -992,10 +1047,8 @@ private fun WarehouseFormDialog(
                             )
                         },
                         enabled = canSave,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1.3f)
-                            .height(42.dp)
                             .testTag("save_warehouse_button"),
                     ) {
                         Text(if (isSaving) "Saving…" else if (editingWarehouse == null) "Add Warehouse" else "Save")

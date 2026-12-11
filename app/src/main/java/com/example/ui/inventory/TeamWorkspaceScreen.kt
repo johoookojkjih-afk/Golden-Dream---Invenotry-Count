@@ -14,13 +14,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -67,7 +66,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.Workspace
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpDangerButton
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.ui.theme.tabularMono
 
 @Composable
@@ -95,6 +100,7 @@ fun TeamWorkspaceScreen(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val semantic = LocalErpSemanticColors.current
+    val layout = rememberErpLayoutMetrics()
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var showJoinDialog by remember { mutableStateOf(false) }
@@ -112,19 +118,22 @@ fun TeamWorkspaceScreen(
             modifier = Modifier
                 .widthIn(max = 840.dp)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(
+                start = layout.screenHorizontalPad,
+                end = layout.screenHorizontalPad,
+                top = layout.screenTopPad,
+                bottom = 96.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(layout.elementGap),
         ) {
             if (activeWorkspace != null) {
                 item(key = "active_ws_card", contentType = "active_ws") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    ErpCard(
+                        containerColor = semantic.primaryLight,
+                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
@@ -148,7 +157,7 @@ fun TeamWorkspaceScreen(
                                         )
                                         Surface(
                                             color = if (isOwner) semantic.infoBg else semantic.matchBg,
-                                            shape = RoundedCornerShape(8.dp),
+                                            shape = ErpTokens.ChipShape,
                                             border = BorderStroke(
                                                 0.5.dp,
                                                 (if (isOwner) semantic.infoFg else semantic.matchFg).copy(alpha = 0.35f),
@@ -188,7 +197,7 @@ fun TeamWorkspaceScreen(
 
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ErpTokens.ButtonShape,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -241,7 +250,11 @@ fun TeamWorkspaceScreen(
                                                         "Join our \"${activeWorkspace.name}\" inventory in Markhor ERP! Use invite code: ${activeWorkspace.joinCode}",
                                                     )
                                                 }
-                                                context.startActivity(Intent.createChooser(sendIntent, "Share Team Code"))
+                                                try {
+                                                    context.startActivity(Intent.createChooser(sendIntent, "Share Team Code"))
+                                                } catch (_: Exception) {
+                                                    onCodeCopied("No app available to share code ${activeWorkspace.joinCode}")
+                                                }
                                             },
                                         ) {
                                             Icon(
@@ -277,13 +290,14 @@ fun TeamWorkspaceScreen(
                                 OutlinedButton(
                                     onClick = { showLeaveConfirm = true },
                                     enabled = !isMutating,
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = ErpTokens.ButtonShape,
+                                    border = BorderStroke(1.dp, semantic.overageFg.copy(alpha = 0.5f)),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         contentColor = semantic.overageFg,
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(40.dp)
+                                        .heightIn(min = ErpTokens.ButtonHeight)
                                         .testTag("leave_workspace_button"),
                                 ) {
                                     Icon(
@@ -303,14 +317,12 @@ fun TeamWorkspaceScreen(
             item(key = "team_actions", contentType = "actions_row") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(layout.elementGap),
                 ) {
-                    Button(
+                    ErpPrimaryButton(
                         onClick = { showJoinDialog = true },
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
                             .testTag("join_team_button"),
                     ) {
                         Icon(
@@ -321,12 +333,10 @@ fun TeamWorkspaceScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Join Team")
                     }
-                    FilledTonalButton(
+                    ErpSecondaryButton(
                         onClick = { showCreateDialog = true },
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
                             .testTag("create_workspace_button"),
                     ) {
                         Icon(
@@ -356,16 +366,12 @@ fun TeamWorkspaceScreen(
                     }
                     val allTeamBlocked = nonOwners.isNotEmpty() && nonOwners.all { it in activeWorkspace.blockedMemberUids }
 
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ErpCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("team_directory_card"),
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
@@ -410,13 +416,15 @@ fun TeamWorkspaceScreen(
                                             onSetAllMembersBlocked(!allTeamBlocked)
                                         },
                                         enabled = !isMutating,
-                                        shape = RoundedCornerShape(8.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        shape = ErpTokens.ButtonShape,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                         colors = ButtonDefaults.filledTonalButtonColors(
                                             containerColor = if (allTeamBlocked) semantic.matchBg else semantic.overageBg,
                                             contentColor = if (allTeamBlocked) semantic.matchFg else semantic.overageFg,
                                         ),
-                                        modifier = Modifier.testTag("toggle_block_all_members_button"),
+                                        modifier = Modifier
+                                            .heightIn(min = ErpTokens.ButtonHeight)
+                                            .testTag("toggle_block_all_members_button"),
                                     ) {
                                         Icon(
                                             imageVector = if (allTeamBlocked) Icons.Rounded.LockOpen else Icons.Rounded.Block,
@@ -471,14 +479,16 @@ fun TeamWorkspaceScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        val memberIsSupervisor = activeWorkspace.isSupervisor(memberUid)
                                         val (badgeBg, badgeFg, badgeLabel) = when {
                                             memberIsOwner -> Triple(semantic.infoBg, semantic.infoFg, "Admin")
                                             memberBlocked -> Triple(semantic.overageBg, semantic.overageFg, "Blocked")
+                                            memberIsSupervisor -> Triple(semantic.infoBg, semantic.infoFg, "Supervisor")
                                             else -> Triple(semantic.matchBg, semantic.matchFg, "Active")
                                         }
                                         Surface(
                                             color = badgeBg,
-                                            shape = RoundedCornerShape(8.dp),
+                                            shape = ErpTokens.ChipShape,
                                         ) {
                                             Text(
                                                 text = badgeLabel,
@@ -497,13 +507,13 @@ fun TeamWorkspaceScreen(
                                                 onToggleMemberBlocked(memberUid, !memberBlocked)
                                             },
                                             enabled = !isMutating,
-                                            shape = RoundedCornerShape(8.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            shape = ErpTokens.ButtonShape,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                             colors = ButtonDefaults.outlinedButtonColors(
                                                 contentColor = if (memberBlocked) semantic.matchFg else semantic.overageFg,
                                             ),
                                             modifier = Modifier
-                                                .height(36.dp)
+                                                .heightIn(min = ErpTokens.ButtonHeight)
                                                 .testTag("member_block_toggle_$memberUid"),
                                         ) {
                                             Text(
@@ -527,6 +537,70 @@ fun TeamWorkspaceScreen(
                                     }
                                 }
                             }
+
+                            val removedBlockedUids = remember(
+                                activeWorkspace.blockedMemberUids,
+                                activeWorkspace.memberUids,
+                                activeWorkspace.ownerId,
+                            ) {
+                                activeWorkspace.blockedMemberUids.filter {
+                                    it.isNotBlank() && it !in activeWorkspace.memberUids && it != activeWorkspace.ownerId
+                                }
+                            }
+                            if (isOwner && removedBlockedUids.isNotEmpty()) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                )
+                                Text(
+                                    text = "REMOVED & BLOCKED (${removedBlockedUids.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = semantic.overageFg,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                removedBlockedUids.forEach { removedUid ->
+                                    val displayLabel = activeWorkspace.memberNames[removedUid]?.takeIf { it.isNotBlank() }
+                                        ?: "Removed User (${removedUid.take(6)})"
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp)
+                                            .testTag("removed_blocked_row_$removedUid"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = displayLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onToggleMemberBlocked(removedUid, false)
+                                            },
+                                            enabled = !isMutating,
+                                            shape = ErpTokens.ButtonShape,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = semantic.matchFg,
+                                            ),
+                                            modifier = Modifier
+                                                .heightIn(min = ErpTokens.ButtonHeight)
+                                                .testTag("unblock_removed_member_$removedUid"),
+                                        ) {
+                                            Text(
+                                                text = "Unblock",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -540,16 +614,12 @@ fun TeamWorkspaceScreen(
                         }
                         val hasChanges = draftModules != savedModules
 
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        ErpCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("team_module_permissions_card"),
                         ) {
                             Column(
-                                modifier = Modifier.padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
@@ -630,10 +700,11 @@ fun TeamWorkspaceScreen(
                                             draftModules = Workspace.DEFAULT_TEAM_ALLOWED_MODULES.toSet()
                                         },
                                         enabled = !isMutating,
+                                        shape = ErpTokens.ButtonShape,
                                     ) {
                                         Text("Worker Defaults")
                                     }
-                                    Button(
+                                    ErpPrimaryButton(
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onUpdateTeamAllowedModules(
@@ -641,7 +712,6 @@ fun TeamWorkspaceScreen(
                                             ) {}
                                         },
                                         enabled = hasChanges && !isMutating,
-                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.testTag("save_team_permissions_button"),
                                     ) {
                                         Text(if (isMutating) "Saving…" else "Save Access")
@@ -654,14 +724,10 @@ fun TeamWorkspaceScreen(
             }
 
             item(key = "offline_cloud_card", contentType = "info_card") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ErpCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
@@ -703,15 +769,13 @@ fun TeamWorkspaceScreen(
                 ) { ws ->
                     val isSelected = ws.id == activeWorkspace?.id
                     val blockedHere = ws.isMemberBlocked(currentUserId)
-                    Surface(
+                    ErpCard(
                         onClick = { onSwitchWorkspace(ws) },
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        containerColor = if (isSelected) semantic.primaryLight else MaterialTheme.colorScheme.surface,
+                        borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -744,14 +808,10 @@ fun TeamWorkspaceScreen(
             }
 
             item(key = "account_card", contentType = "account_card") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ErpCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -769,9 +829,8 @@ fun TeamWorkspaceScreen(
                                 )
                             }
                         }
-                        OutlinedButton(
+                        ErpSecondaryButton(
                             onClick = onSignOut,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.testTag("sign_out_button"),
                         ) {
                             Icon(
@@ -792,6 +851,8 @@ fun TeamWorkspaceScreen(
         var code by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { if (!isMutating) showJoinDialog = false },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Join Team Workspace") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -808,6 +869,7 @@ fun TeamWorkspaceScreen(
                         label = { Text("Invite Code") },
                         placeholder = { Text("e.g., K7M9P2") },
                         singleLine = true,
+                        shape = ErpTokens.ButtonShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("join_code_input"),
@@ -815,7 +877,7 @@ fun TeamWorkspaceScreen(
                 }
             },
             confirmButton = {
-                Button(
+                ErpPrimaryButton(
                     onClick = { onJoinWorkspace(code) { showJoinDialog = false } },
                     enabled = code.length == 6 && !isMutating,
                     modifier = Modifier.testTag("confirm_join_button"),
@@ -824,7 +886,11 @@ fun TeamWorkspaceScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showJoinDialog = false }, enabled = !isMutating) {
+                TextButton(
+                    onClick = { showJoinDialog = false },
+                    enabled = !isMutating,
+                    shape = ErpTokens.ButtonShape,
+                ) {
                     Text("Cancel")
                 }
             },
@@ -835,6 +901,8 @@ fun TeamWorkspaceScreen(
         var wsName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { if (!isMutating) showCreateDialog = false },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("New Inventory Workspace") },
             text = {
                 OutlinedTextField(
@@ -843,13 +911,14 @@ fun TeamWorkspaceScreen(
                     label = { Text("Workspace Name") },
                     placeholder = { Text("e.g., Downtown Storefront") },
                     singleLine = true,
+                    shape = ErpTokens.ButtonShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("new_workspace_name_input"),
                 )
             },
             confirmButton = {
-                Button(
+                ErpPrimaryButton(
                     onClick = { onCreateWorkspace(wsName) { showCreateDialog = false } },
                     enabled = wsName.trim().length >= 2 && !isMutating,
                     modifier = Modifier.testTag("confirm_create_workspace_button"),
@@ -858,7 +927,11 @@ fun TeamWorkspaceScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }, enabled = !isMutating) {
+                TextButton(
+                    onClick = { showCreateDialog = false },
+                    enabled = !isMutating,
+                    shape = ErpTokens.ButtonShape,
+                ) {
                     Text("Cancel")
                 }
             },
@@ -869,6 +942,8 @@ fun TeamWorkspaceScreen(
         var newName by remember(activeWorkspace) { mutableStateOf(activeWorkspace.name) }
         AlertDialog(
             onDismissRequest = { if (!isMutating) showRenameDialog = false },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Rename Workspace") },
             text = {
                 OutlinedTextField(
@@ -876,11 +951,12 @@ fun TeamWorkspaceScreen(
                     onValueChange = { if (it.length <= 60) newName = it },
                     label = { Text("Workspace Name") },
                     singleLine = true,
+                    shape = ErpTokens.ButtonShape,
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
-                Button(
+                ErpPrimaryButton(
                     onClick = { onRenameWorkspace(newName) { showRenameDialog = false } },
                     enabled = newName.trim().length >= 2 && !isMutating,
                 ) {
@@ -888,18 +964,25 @@ fun TeamWorkspaceScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }, enabled = !isMutating) {
+                TextButton(
+                    onClick = { showRenameDialog = false },
+                    enabled = !isMutating,
+                    shape = ErpTokens.ButtonShape,
+                ) {
                     Text("Cancel")
                 }
             },
         )
     }
 
-    if (memberPendingRemoval != null && activeWorkspace != null) {
-        val targetUid = memberPendingRemoval!!
+    val pendingMemberUid = memberPendingRemoval
+    if (pendingMemberUid != null && activeWorkspace != null) {
+        val targetUid = pendingMemberUid
         val memberName = activeWorkspace.memberDisplayName(targetUid)
         AlertDialog(
             onDismissRequest = { if (!isMutating) memberPendingRemoval = null },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Remove Team Member?") },
             text = {
                 Text(
@@ -907,20 +990,23 @@ fun TeamWorkspaceScreen(
                 )
             },
             confirmButton = {
-                Button(
+                ErpDangerButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onRemoveMember(targetUid) { memberPendingRemoval = null }
                     },
                     enabled = !isMutating,
-                    colors = ButtonDefaults.buttonColors(containerColor = semantic.overageFg),
                     modifier = Modifier.testTag("confirm_remove_member_button"),
                 ) {
                     Text(if (isMutating) "Removing…" else "Remove")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { memberPendingRemoval = null }, enabled = !isMutating) {
+                TextButton(
+                    onClick = { memberPendingRemoval = null },
+                    enabled = !isMutating,
+                    shape = ErpTokens.ButtonShape,
+                ) {
                     Text("Cancel")
                 }
             },
@@ -930,24 +1016,29 @@ fun TeamWorkspaceScreen(
     if (showLeaveConfirm && activeWorkspace != null) {
         AlertDialog(
             onDismissRequest = { if (!isMutating) showLeaveConfirm = false },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Leave Workspace?") },
             text = {
                 Text("Leave \"${activeWorkspace.name}\"? You can rejoin later using an invite code from the Admin.")
             },
             confirmButton = {
-                Button(
+                ErpDangerButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onLeaveWorkspace { showLeaveConfirm = false }
                     },
                     enabled = !isMutating,
-                    colors = ButtonDefaults.buttonColors(containerColor = semantic.overageFg),
                 ) {
                     Text(if (isMutating) "Leaving…" else "Leave")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showLeaveConfirm = false }, enabled = !isMutating) {
+                TextButton(
+                    onClick = { showLeaveConfirm = false },
+                    enabled = !isMutating,
+                    shape = ErpTokens.ButtonShape,
+                ) {
                     Text("Cancel")
                 }
             },

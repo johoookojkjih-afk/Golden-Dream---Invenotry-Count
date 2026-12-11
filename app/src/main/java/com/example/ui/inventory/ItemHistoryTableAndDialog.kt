@@ -30,7 +30,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,8 +52,11 @@ import com.example.data.model.BatchExpiryStatus
 import com.example.data.model.CountHistory
 import com.example.data.model.CountVarianceStatus
 import com.example.ui.theme.DisplayDensity
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalDisplayDensity
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.erpSoftCardShadow
 import com.example.ui.theme.tabularMono
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import com.example.util.QuantityAndSortUtils.formatSignedDisplayQty
@@ -190,8 +192,9 @@ fun ItemRecentHistoryErpTable(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                .erpSoftCardShadow(shape = ErpTokens.CardShape)
+                .clip(ErpTokens.CardShape)
+                .border(1.dp, MaterialTheme.colorScheme.outline, ErpTokens.CardShape)
                 .background(MaterialTheme.colorScheme.surface),
         ) {
             // Sticky Header Strip
@@ -425,20 +428,21 @@ fun CountAuditDetailPopup(
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
+            shape = ErpTokens.DialogShape,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (isCompact) 8.dp else 16.dp)
+                .padding(horizontal = if (isCompact) 12.dp else 20.dp)
                 .widthIn(max = 560.dp)
                 .heightIn(max = 640.dp)
+                .erpSoftCardShadow(shape = ErpTokens.DialogShape, elevation = 4.dp)
                 .testTag("item_history_audit_popup"),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // Header Row
                 Row(
@@ -498,7 +502,7 @@ fun CountAuditDetailPopup(
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -523,8 +527,8 @@ fun CountAuditDetailPopup(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = ErpTokens.ButtonShape,
                             modifier = Modifier.weight(1f),
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -543,8 +547,8 @@ fun CountAuditDetailPopup(
                             }
                         }
                         Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                            shape = RoundedCornerShape(10.dp),
+                            color = semantic.primaryLight,
+                            shape = ErpTokens.ButtonShape,
                             modifier = Modifier.weight(1f),
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -565,7 +569,7 @@ fun CountAuditDetailPopup(
                         }
                         Surface(
                             color = varBg,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ErpTokens.ButtonShape,
                             modifier = Modifier.weight(0.9f),
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -628,7 +632,7 @@ fun CountAuditDetailPopup(
                     // Metadata Card
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = ErpTokens.CardShape,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -667,6 +671,32 @@ fun CountAuditDetailPopup(
                                     )
                                 }
                             }
+                            if (record.recountRequired) {
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+                                Surface(
+                                    color = semantic.recountBg,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(0.75.dp, semantic.recountBorder),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "RECOUNT FLAGGED · Exceeded workspace tolerance",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = semantic.recountFg,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            if (record.varianceReason.isNotBlank()) {
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+                                Text(
+                                    text = "Reason: ${record.varianceReason}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = varFg,
+                                )
+                            }
                             if (record.packageSummary.isNotBlank()) {
                                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
                                 Text(
@@ -691,8 +721,8 @@ fun CountAuditDetailPopup(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+                            .clip(ErpTokens.CardShape)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, ErpTokens.CardShape),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -830,8 +860,8 @@ fun CountAuditDetailPopup(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+                            .clip(ErpTokens.CardShape)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, ErpTokens.CardShape),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -939,8 +969,8 @@ fun CountAuditDetailPopup(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+                                .clip(ErpTokens.CardShape)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, ErpTokens.CardShape),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -998,12 +1028,10 @@ fun CountAuditDetailPopup(
                 }
 
                 Spacer(modifier = Modifier.height(2.dp))
-                OutlinedButton(
+                ErpSecondaryButton(
                     onClick = onDismiss,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
                         .testTag("item_history_audit_popup_close"),
                 ) {
                     Text("Close")

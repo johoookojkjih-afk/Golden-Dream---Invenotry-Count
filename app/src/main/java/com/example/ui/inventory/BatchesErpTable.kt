@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -67,10 +69,15 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.BatchExpiryStatus
 import com.example.data.model.StockBatch
 import com.example.ui.theme.DisplayDensity
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.erpSoftCardShadow
 import com.example.ui.theme.tabularMono
+import com.example.util.AuditAndMergeUtils
 import com.example.util.BatchTableColumn
+import com.example.util.QuantityAndSortUtils.computeAggregateAverageSummary
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
+import com.example.util.QuantityAndSortUtils.formatQty
 import com.example.util.QuantityAndSortUtils.roundQty3
 import com.example.util.TableColumnPreferences
 
@@ -100,7 +107,7 @@ fun computeBatchTableMetrics(
 ): BatchTableColumnMetrics {
     val safeColumns = visibleColumns.ifEmpty { TableColumnPreferences.defaultBatchColumns }
     val isCompact = density == DisplayDensity.COMPACT || availableWidth < 370.dp
-    val rowHeight = if (isCompact) 44.dp else 48.dp
+    val rowHeight = if (showActions) 48.dp else if (isCompact) 44.dp else 48.dp
     val headerHeight = if (isCompact) 32.dp else 36.dp
     val cellPad = if (isCompact) 3.dp else 5.dp
 
@@ -111,7 +118,7 @@ fun computeBatchTableMetrics(
     val baseReceivedWidth = if (BatchTableColumn.RECEIVED in safeColumns) (if (isCompact) 72.dp else 84.dp) else 0.dp
     val baseExpiryWidth = if (BatchTableColumn.EXPIRY in safeColumns) (if (isCompact) 72.dp else 84.dp) else 0.dp
     val baseStatusWidth = if (BatchTableColumn.STATUS in safeColumns) (if (isCompact) 66.dp else 78.dp) else 0.dp
-    val actionsWidth = if (showActions) (if (isCompact) 66.dp else 76.dp) else 0.dp
+    val actionsWidth = if (showActions) 98.dp else 0.dp
 
     val baseMinWidth = (cellPad * 2) +
         baseSkuWidth +
@@ -296,12 +303,13 @@ fun BatchesErpTableHeader(
     modifier: Modifier = Modifier,
 ) {
     val headerShape = if (showColumnHeaders) {
-        RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+        RoundedCornerShape(topStart = ErpTokens.CardRadius, topEnd = ErpTokens.CardRadius)
     } else {
-        RoundedCornerShape(12.dp)
+        ErpTokens.CardShape
     }
     val headerBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val headerTextSize = if (metrics.isCompact) 9.sp else 10.sp
+    val isHighContrast = com.example.ui.theme.LocalHighContrastMode.current
     val semantic = LocalErpSemanticColors.current
     val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
@@ -311,8 +319,9 @@ fun BatchesErpTableHeader(
         shape = headerShape,
         modifier = modifier
             .fillMaxWidth()
+            .erpSoftCardShadow(shape = headerShape)
             .border(
-                width = 1.dp,
+                width = if (isHighContrast) 1.5.dp else 1.dp,
                 color = MaterialTheme.colorScheme.outline,
                 shape = headerShape,
             )
@@ -331,11 +340,13 @@ fun BatchesErpTableHeader(
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ErpTokens.ButtonShape,
                     border = BorderStroke(
-                        width = if (isSearchFocused || searchQuery.isNotEmpty()) 1.5.dp else 1.dp,
+                        width = if (isSearchFocused || searchQuery.isNotEmpty() || isHighContrast) 1.5.dp else 1.dp,
                         color = if (isSearchFocused || searchQuery.isNotEmpty()) {
                             MaterialTheme.colorScheme.primary
+                        } else if (isHighContrast) {
+                            MaterialTheme.colorScheme.outline
                         } else {
                             MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
                         },
@@ -437,7 +448,6 @@ fun BatchesErpTableHeader(
                                 onClick = { onSearchChange("") },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(40.dp)
                                     .testTag("${searchTestTag}_clear"),
                             ) {
                                 Icon(
@@ -569,7 +579,7 @@ fun BatchesErpTableHeader(
                     }
                 }
                 HorizontalDivider(
-                    thickness = 0.5.dp,
+                    thickness = if (isHighContrast) 1.dp else 0.5.dp,
                     color = MaterialTheme.colorScheme.outline,
                 )
             }
@@ -577,7 +587,10 @@ fun BatchesErpTableHeader(
     }
 }
 
-private val BatchRowBottomShape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+private val BatchRowBottomShape = RoundedCornerShape(
+    bottomStart = ErpTokens.CardRadius,
+    bottomEnd = ErpTokens.CardRadius,
+)
 
 @Composable
 fun BatchesErpTableRow(
@@ -589,6 +602,8 @@ fun BatchesErpTableRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     canEdit: Boolean = true,
+    canDelete: Boolean = canEdit,
+    isPrimaryFefo: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val rowBg = if (rowIndex % 2 == 0) {
@@ -599,6 +614,7 @@ fun BatchesErpTableRow(
     val rowShape = if (isLastRow) BatchRowBottomShape else RectangleShape
     val outlineColor = MaterialTheme.colorScheme.outline
     val semantic = LocalErpSemanticColors.current
+    val isHighContrast = com.example.ui.theme.LocalHighContrastMode.current
 
     val (statusBg, statusFg) = when (batch.expiryStatus) {
         BatchExpiryStatus.EXPIRED -> semantic.overageBg to semantic.overageFg
@@ -619,7 +635,7 @@ fun BatchesErpTableRow(
             .background(rowBg)
             .drawWithContent {
                 drawContent()
-                val strokeWidth = 1.dp.toPx()
+                val strokeWidth = (if (isHighContrast) 1.5.dp else 1.dp).toPx()
                 val half = strokeWidth / 2f
                 if (!isLastRow) {
                     drawLine(
@@ -635,7 +651,7 @@ fun BatchesErpTableRow(
                         strokeWidth = strokeWidth,
                     )
                 } else {
-                    val radius = 12.dp.toPx().coerceAtMost(size.height / 2f)
+                    val radius = ErpTokens.CardRadius.toPx().coerceAtMost(size.height / 2f)
                     val bottomPath = Path().apply {
                         moveTo(half, 0f)
                         lineTo(half, size.height - radius)
@@ -733,6 +749,26 @@ fun BatchesErpTableRow(
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = subFontSize, lineHeight = 12.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (isPrimaryFefo) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Surface(
+                            color = semantic.fefoBg,
+                            shape = RoundedCornerShape(5.dp),
+                            modifier = Modifier.testTag("batch_table_fefo_${batch.id}"),
+                        ) {
+                            Text(
+                                text = "USE FIRST (FEFO)",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.sp,
+                                    lineHeight = 10.sp,
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                color = semantic.fefoFg,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -833,7 +869,7 @@ fun BatchesErpTableRow(
                         onClick = onEdit,
                         enabled = canEdit,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(48.dp)
                             .testTag("batch_edit_${batch.id}"),
                     ) {
                         Icon(
@@ -843,19 +879,21 @@ fun BatchesErpTableRow(
                             modifier = Modifier.size(16.dp),
                         )
                     }
-                    IconButton(
-                        onClick = onDelete,
-                        enabled = canEdit,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("batch_delete_${batch.id}"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete batch ${batch.batchNumber}",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp),
-                        )
+                    if (canDelete) {
+                        IconButton(
+                            onClick = onDelete,
+                            enabled = canEdit,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("batch_delete_${batch.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete batch ${batch.batchNumber}",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -873,18 +911,24 @@ fun BatchesErpTableRow(
  * Clean 4-column Batches summary table with sticky header (Batch No., Qty, Expiry / Recv., Actions)
  * and a clear Total Batch Sum footer row, used inside StockCountSheet's Batch / Lot System mode.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CompactItemBatchesTable(
     batches: List<StockBatch>,
     itemUom: String = "",
     isReadOnly: Boolean,
+    canDelete: Boolean = !isReadOnly,
     onEditBatch: (StockBatch) -> Unit,
     onDeleteBatch: (StockBatch) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val totalBatchSum = remember(batches) { roundQty3(batches.sumOf { it.quantity }) }
-    val resolvedUom = remember(batches, itemUom) {
-        itemUom.trim().ifBlank { batches.firstOrNull()?.uom?.trim().orEmpty() }.ifBlank { "pcs" }
+    val sortedBatches = remember(batches) { AuditAndMergeUtils.sortBatchesFefo(batches) }
+    val primaryFefoBatchId = remember(sortedBatches) { AuditAndMergeUtils.findPrimaryFefoBatchId(sortedBatches) }
+    val batchAggregate = remember(sortedBatches) {
+        computeAggregateAverageSummary(sortedBatches.map { it.quantity to it.packageSummary })
+    }
+    val resolvedUom = remember(sortedBatches, itemUom) {
+        itemUom.trim().ifBlank { sortedBatches.firstOrNull()?.uom?.trim().orEmpty() }.ifBlank { "pcs" }
     }
     val horizontalScrollState = rememberScrollState()
     val bodyScrollState = rememberScrollState()
@@ -895,15 +939,16 @@ fun CompactItemBatchesTable(
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
+        shape = ErpTokens.CardShape,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = modifier
             .fillMaxWidth()
+            .erpSoftCardShadow(shape = ErpTokens.CardShape)
             .testTag("sheet_batches_summary_table"),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val availableWidth = maxWidth.coerceAtLeast(240.dp)
-            val colMetrics = remember(batches, availableWidth, composeDensity) {
+            val colMetrics = remember(sortedBatches, availableWidth, composeDensity) {
                 val hPad = 16.dp
                 val colGap = 6.dp
                 val actWidth = 58.dp
@@ -912,13 +957,13 @@ fun CompactItemBatchesTable(
                 val dateStyle = typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold).tabularMono()
 
                 val qtyCand = longestVisualCandidate(
-                    batches.asSequence().map { "${formatDisplayQty(it.quantity)} ${it.uom}" },
+                    sortedBatches.asSequence().map { "${formatDisplayQty(it.quantity)} ${it.uom}" },
                     fallback = "0 $resolvedUom",
                 )
                 val qtyW = measureFittedColumnDp(textMeasurer, composeDensity, "QTY", headerStyle, qtyCand, qtyStyle, 6.dp, 52.dp, 132.dp)
 
                 val expCand = longestVisualCandidate(
-                    batches.asSequence().map { lot ->
+                    sortedBatches.asSequence().map { lot ->
                         val e = lot.expiryDate.ifBlank { "No Exp" }
                         val tag = if (lot.expiryStatus == BatchExpiryStatus.EXPIRED || lot.expiryStatus == BatchExpiryStatus.EXPIRING_SOON) " EXP" else ""
                         val r = if (lot.receivedDate.isNotBlank()) "R:${lot.receivedDate}" else ""
@@ -1005,17 +1050,18 @@ fun CompactItemBatchesTable(
                         .heightIn(max = 260.dp)
                         .verticalScroll(bodyScrollState),
                 ) {
-                    batches.forEachIndexed { idx, lot ->
+                    sortedBatches.forEachIndexed { idx, lot ->
+                        val isPrimaryFefo = lot.id == primaryFefoBatchId
                         val (statusBg, statusFg) = when (lot.expiryStatus) {
                             BatchExpiryStatus.EXPIRED -> semantic.overageBg to semantic.overageFg
                             BatchExpiryStatus.EXPIRING_SOON -> semantic.shortBg to semantic.shortFg
                             BatchExpiryStatus.VALID -> semantic.matchBg to semantic.matchFg
                             BatchExpiryStatus.NO_EXPIRY -> semantic.pendingBg to semantic.pendingFg
                         }
-                        val rowBg = if (idx % 2 == 0) {
-                            MaterialTheme.colorScheme.surface
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
+                        val rowBg = when {
+                            isPrimaryFefo -> semantic.fefoBg.copy(alpha = 0.45f)
+                            idx % 2 == 0 -> MaterialTheme.colorScheme.surface
+                            else -> MaterialTheme.colorScheme.surfaceContainerLow
                         }
 
                         Row(
@@ -1025,12 +1071,14 @@ fun CompactItemBatchesTable(
                                 .heightIn(min = 48.dp)
                                 .background(rowBg)
                                 .clickable(enabled = !isReadOnly) { onEditBatch(lot) }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .padding(horizontal = 8.dp)
                                 .testTag("sheet_batch_row_${lot.id}"),
                         ) {
-                            // Col 1: Batch No. + Warehouse sub-tag
+                            // Col 1: Batch No. + Warehouse sub-tag + FEFO pill
                             Column(
-                                modifier = Modifier.width(batchColWidth),
+                                modifier = Modifier
+                                    .width(batchColWidth)
+                                    .padding(vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
@@ -1042,6 +1090,25 @@ fun CompactItemBatchesTable(
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
+                                if (isPrimaryFefo) {
+                                    Surface(
+                                        color = semantic.fefoBg,
+                                        shape = RoundedCornerShape(4.dp),
+                                        modifier = Modifier.testTag("fefo_use_first_${lot.id}"),
+                                    ) {
+                                        Text(
+                                            text = "USE FIRST (FEFO)",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 8.5.sp,
+                                                lineHeight = 11.sp,
+                                            ),
+                                            fontWeight = FontWeight.Bold,
+                                            color = semantic.fefoFg,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
                                 if (lot.warehouseName.isNotBlank()) {
                                     Text(
                                         text = lot.warehouseName,
@@ -1050,6 +1117,16 @@ fun CompactItemBatchesTable(
                                             lineHeight = 13.sp,
                                         ),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (lot.packageSummary.isNotBlank()) {
+                                    Text(
+                                        text = lot.packageSummary,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            lineHeight = 13.sp,
+                                        ).tabularMono(),
+                                        color = semantic.matchFg,
                                     )
                                 }
                             }
@@ -1070,7 +1147,9 @@ fun CompactItemBatchesTable(
 
                             // Col 3: Expiry / Recv. + status tag
                             Column(
-                                modifier = Modifier.width(expColWidth),
+                                modifier = Modifier
+                                    .width(expColWidth)
+                                    .padding(vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Row(
@@ -1125,11 +1204,12 @@ fun CompactItemBatchesTable(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.width(actColWidth),
                             ) {
+                                val singleActionWidth = if (canDelete) 29.dp else 48.dp
                                 IconButton(
                                     onClick = { onEditBatch(lot) },
                                     enabled = !isReadOnly,
                                     modifier = Modifier
-                                        .size(29.dp)
+                                        .size(width = singleActionWidth, height = 48.dp)
                                         .testTag("sheet_batch_edit_${lot.id}"),
                                 ) {
                                     Icon(
@@ -1139,23 +1219,25 @@ fun CompactItemBatchesTable(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onDeleteBatch(lot) },
-                                    enabled = !isReadOnly,
-                                    modifier = Modifier
-                                        .size(29.dp)
-                                        .testTag("sheet_batch_delete_${lot.id}"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Delete batch ${lot.batchNumber}",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                                if (canDelete) {
+                                    IconButton(
+                                        onClick = { onDeleteBatch(lot) },
+                                        enabled = !isReadOnly,
+                                        modifier = Modifier
+                                            .size(width = 29.dp, height = 48.dp)
+                                            .testTag("sheet_batch_delete_${lot.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete batch ${lot.batchNumber}",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
-                        if (idx < batches.lastIndex) {
+                        if (idx < sortedBatches.lastIndex) {
                             HorizontalDivider(
                                 thickness = 0.5.dp,
                                 color = MaterialTheme.colorScheme.outline,
@@ -1164,36 +1246,81 @@ fun CompactItemBatchesTable(
                     }
                 }
 
-                // Sticky Total Batch Sum footer row
+                // Sticky Total Batch Sum + Average Qty / Weight footer
                 HorizontalDivider(
                     thickness = 0.5.dp,
                     color = MaterialTheme.colorScheme.outline,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
                         .padding(horizontal = 8.dp, vertical = 7.dp)
                         .testTag("sheet_batch_total_sum_footer"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = "TOTAL BATCH SUM (${batches.size} ${if (batches.size == 1) "lot" else "lots"})",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "${formatDisplayQty(totalBatchSum)} $resolvedUom",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp).tabularMono(),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "TOTAL BATCH SUM (${batchAggregate.entryCount} ${if (batchAggregate.entryCount == 1) "lot" else "lots"})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${formatDisplayQty(batchAggregate.totalQty)} $resolvedUom",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp).tabularMono(),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
+                    }
+                    if (batchAggregate.entryCount > 0) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            batchAggregate.avgPerEntry?.let { avgLot ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.testTag("sheet_batch_avg_per_lot_badge"),
+                                ) {
+                                    Text(
+                                        text = "Avg / Lot: ${formatDisplayQty(avgLot)} $resolvedUom",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp).tabularMono(),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            batchAggregate.avgWeightPerPkg?.let { avgPkg ->
+                                Surface(
+                                    color = semantic.matchBg,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(0.5.dp, semantic.matchFg.copy(alpha = 0.35f)),
+                                    modifier = Modifier.testTag("sheet_batch_avg_pkg_weight_badge"),
+                                ) {
+                                    Text(
+                                        text = "Avg Wt: ${formatDisplayQty(avgPkg)} $resolvedUom / ${batchAggregate.pkgTypeLabel} (${formatQty(batchAggregate.totalPkgCount)} ${batchAggregate.pkgTypeLabel})",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp).tabularMono(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = semantic.matchFg,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

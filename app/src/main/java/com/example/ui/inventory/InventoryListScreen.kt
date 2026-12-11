@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,7 +46,10 @@ import com.example.R
 import com.example.data.model.AbcPriorityClass
 import com.example.data.model.InventoryItem
 import com.example.ui.theme.DisplayDensity
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalDisplayDensity
+import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.util.ErpItemColumn
 import com.example.util.TableColumnPreferences
 import com.example.util.TableColumnScope
@@ -66,6 +70,9 @@ fun InventoryListScreen(
     ) -> Unit,
     onClearFilters: () -> Unit,
     onInspectItem: (InventoryItem) -> Unit,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
+    onLoadMore: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -103,13 +110,12 @@ fun InventoryListScreen(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ErpCard(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.4f),
                     ) {
                         Column(
-                            modifier = Modifier.padding(20.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -132,45 +138,77 @@ fun InventoryListScreen(
             is UiState.Success -> {
                 val model = uiState.data
                 val displayDensity = LocalDisplayDensity.current
-                val horizontalPad = 8.dp
-                val sectionGap = 8.dp
+                val layout = rememberErpLayoutMetrics()
+                val horizontalPad = if (layout.isCompact) 10.dp else 16.dp
+                val sectionGap = layout.elementGap
                 val tableScrollState = rememberScrollState()
 
                 var localSearchQuery by remember { mutableStateOf(model.searchQuery) }
                 var previousModelSearchQuery by remember { mutableStateOf(model.searchQuery) }
                 LaunchedEffect(model.searchQuery) {
-                    if (model.searchQuery.isEmpty() && previousModelSearchQuery.isNotEmpty()) {
-                        localSearchQuery = ""
+                    if (model.searchQuery != previousModelSearchQuery) {
+                        previousModelSearchQuery = model.searchQuery
+                        if (model.searchQuery.isEmpty() && localSearchQuery.isNotEmpty()) {
+                            localSearchQuery = ""
+                        } else if (model.searchQuery.isNotEmpty() && localSearchQuery.isEmpty()) {
+                            localSearchQuery = model.searchQuery
+                        }
                     }
-                    previousModelSearchQuery = model.searchQuery
                 }
 
                 val sortedAllItems = model.items
                 val displayedItems = model.filteredItems
+                val listState = rememberLazyListState()
 
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .widthIn(max = 960.dp)
-                        .fillMaxSize(),
+                AutoPaginationScrollTrigger(
+                    listState = listState,
+                    hasMoreItems = model.hasMoreItems,
+                    isLoadingMore = model.isLoadingMore,
+                    itemCount = displayedItems.size,
+                    onLoadMore = onLoadMore,
+                )
+
+                ErpPullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = onRefresh,
                 ) {
-                    val tableMetrics = rememberFittedErpTableMetrics(
-                        items = displayedItems,
-                        availableWidth = (maxWidth - (horizontalPad * 2)).coerceAtLeast(240.dp),
-                        density = displayDensity,
-                        selectionMode = false,
-                        showQuickCountAction = false,
-                        visibleColumns = visibleColumns,
-                        blindCountMode = model.blindCountMode,
-                    )
-
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.Top,
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .widthIn(max = 960.dp)
+                            .align(Alignment.TopCenter)
+                            .fillMaxSize(),
                     ) {
+                        val tableMetrics = rememberFittedErpTableMetrics(
+                            items = displayedItems,
+                            availableWidth = (maxWidth - (horizontalPad * 2)).coerceAtLeast(240.dp),
+                            density = displayDensity,
+                            selectionMode = false,
+                            showQuickCountAction = false,
+                            visibleColumns = visibleColumns,
+                            blindCountMode = model.blindCountMode,
+                        )
+
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = layout.screenTopPad, bottom = 96.dp),
+                            verticalArrangement = Arrangement.Top,
+                        ) {
+                        if (model.warehousesError != null || model.batchesError != null) {
+                            item(key = "inventory_aux_sync_error", contentType = "sync_error_banner") {
+                                AuxiliarySyncErrorBanner(
+                                    warehousesError = model.warehousesError,
+                                    batchesError = model.batchesError,
+                                    onRetry = onRefresh,
+                                    modifier = Modifier.padding(bottom = sectionGap),
+                                )
+                            }
+                        }
+
                         item(key = "metrics_strip", contentType = "summary_card") {
                             MetricsSummaryStrip(
                                 metrics = model.metrics,
+                                blindCountMode = model.blindCountMode,
                                 modifier = Modifier.padding(bottom = sectionGap),
                             )
                         }
@@ -238,7 +276,7 @@ fun InventoryListScreen(
                                     },
                                     searchPlaceholder = "Search SKU or Item Name…",
                                     searchTestTag = "inventory_search_input",
-                                    filteredCount = displayedItems.size,
+                                    filteredCount = model.totalFilteredCount,
                                     totalCount = sortedAllItems.size,
                                     selectionMode = false,
                                     allSelected = false,
@@ -287,7 +325,23 @@ fun InventoryListScreen(
                                     )
                                 }
                             }
+                            if (model.hasMoreItems || model.isLoadingMore || model.isOfflineCacheEnd) {
+                                item(key = "inventory_load_more", contentType = "pagination_footer") {
+                                    PaginationFooterRow(
+                                        shownCount = displayedItems.size,
+                                        totalLoadedCount = model.totalFilteredCount,
+                                        hasMoreItems = model.hasMoreItems,
+                                        isLoadingMore = model.isLoadingMore,
+                                        hasMoreLocal = model.hasMoreLocal,
+                                        isOfflineCacheEnd = model.isOfflineCacheEnd,
+                                        itemLabel = "SKUs",
+                                        testTagPrefix = "inventory",
+                                        onLoadMore = onLoadMore,
+                                    )
+                                }
+                            }
                         }
+                    }
                     }
                 }
 
@@ -369,18 +423,15 @@ private fun EmptyInventoryCard(
             modifier = Modifier.padding(top = 8.dp),
         )
     } else {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ErpCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 8.dp),
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_empty_inventory),
@@ -389,7 +440,7 @@ private fun EmptyInventoryCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(170.dp)
-                        .clip(RoundedCornerShape(12.dp)),
+                        .clip(ErpTokens.ButtonShape),
                 )
                 Text(
                     text = stringResource(R.string.empty_inventory_title),

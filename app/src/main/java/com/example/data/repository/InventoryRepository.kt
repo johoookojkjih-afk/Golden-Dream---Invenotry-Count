@@ -19,19 +19,25 @@ import com.example.data.model.SyncSnapshot
 import com.example.data.model.TaggedItemRef
 import com.example.data.model.TeamMessage
 import com.example.data.model.UserProfile
+import com.example.data.model.VarianceReasonCode
 import com.example.data.model.Warehouse
 import com.example.data.model.WarehouseCountBreakdown
 import com.example.data.model.Workspace
 import com.example.data.model.WorkspaceInvite
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
+import com.example.util.AuditAndMergeUtils.exceedsTolerancePct
+import com.example.util.AuditAndMergeUtils.mergeLocationCountsConcurrent
+import com.example.util.AuditAndMergeUtils.sortBatchesFefo
 import com.example.util.QuantityAndSortUtils.isZeroQty
 import com.example.util.QuantityAndSortUtils.naturalSkuComparator
 import com.example.util.QuantityAndSortUtils.roundQty3
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -39,6 +45,9 @@ import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.Transaction
+import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -48,6 +57,24 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.security.SecureRandom
+
+data class PagedFirestoreResult<T>(
+    val items: List<T>,
+    val lastSnapshot: DocumentSnapshot?,
+    val hasMore: Boolean,
+    val isFromCache: Boolean,
+    val hasPendingWrites: Boolean,
+    val maxTimestamp: Timestamp? = null,
+    val secondaryLastSnapshot: DocumentSnapshot? = null,
+    val hasMoreSecondary: Boolean = false,
+    val hasMorePrimary: Boolean = hasMore,
+)
+
+data class DeltaSyncResult<T>(
+    val changedItems: List<T>,
+    val maxTimestamp: Timestamp?,
+    val queriedServer: Boolean = true,
+)
 
 class InventoryRepository(
     private val db: FirebaseFirestore,
@@ -188,11 +215,10 @@ class InventoryRepository(
             db.collection("workspaces").document(workspaceId).collection("batches")
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
-                    val batches = snapshot.documents.mapNotNull { doc ->
-                        documentToStockBatch(doc)
-                    }.sortedWith(
-                        compareBy<StockBatch> { it.expiryDate.ifBlank { it.receivedDate.ifBlank { "9999-99-99" } } }
-                            .thenBy { it.itemName.lowercase() }
+                    val batches = sortBatchesFefo(
+                        snapshot.documents.mapNotNull { doc ->
+                            documentToStockBatch(doc)
+                        },
                     )
                     SyncSnapshot(
                         data = batches,
@@ -264,16 +290,17 @@ class InventoryRepository(
         val uid = requireUserId()
         val path = "workspaces/$workspaceId/countHistory"
         return try {
-            db.collection("workspaces").document(workspaceId).collection("countHistory")
-                .orderBy("countedAt", Query.Direction.DESCENDING)
-                .limit(80)
-                .get()
-                .await()
-                .documents
-                .mapNotNull { doc -> documentToCountHistory(doc) }
+            fetchAllWorkspaceCountHistoryServer(workspaceId).items
         } catch (error: Throwable) {
             unwrapAndLogError(error, OperationType.LIST, path, uid)
-            emptyList()
+            runCatching {
+                db.collection("workspaces").document(workspaceId).collection("countHistory")
+                    .orderBy("countedAt", Query.Direction.DESCENDING)
+                    .get(Source.CACHE)
+                    .await()
+                    .documents
+                    .mapNotNull { doc -> documentToCountHistory(doc) }
+            }.getOrDefault(emptyList())
         }
     }
 
@@ -283,7 +310,7 @@ class InventoryRepository(
         emitAll(
             db.collection("workspaces").document(workspaceId).collection("messages")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(80)
+                .limit(DEFAULT_PAGE_SIZE)
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
                     val messages = snapshot.documents.mapNotNull { doc ->
@@ -325,6 +352,812 @@ class InventoryRepository(
                     throw error
                 }
         )
+    }
+
+    // --- Cache-First Reads (0 Firestore network reads) ---
+
+    suspend fun fetchWorkspaceItemsFromCache(workspaceId: String): PagedFirestoreResult<InventoryItem> {
+        requireUserId()
+        return try {
+            val snap = db.collection("workspaces").document(workspaceId).collection("items")
+                .orderBy(FieldPath.documentId())
+                .get(Source.CACHE)
+                .await()
+            val docs = snap.documents
+            val items = docs.mapNotNull { documentToInventoryItem(it) }
+                .distinctBy { it.id }
+                .sortedWith(naturalSkuComparator(skuSelector = { it.sku }, nameSelector = { it.name }))
+            PagedFirestoreResult(
+                items = items,
+                lastSnapshot = docs.lastOrNull(),
+                hasMore = false,
+                isFromCache = true,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(items.asSequence().map { it.updatedAt }),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchWorkspaceItemsFromCache failed for $workspaceId", e)
+            PagedFirestoreResult(emptyList(), null, hasMore = false, isFromCache = true, hasPendingWrites = false)
+        }
+    }
+
+    suspend fun fetchWorkspaceBatchesFromCache(workspaceId: String): PagedFirestoreResult<StockBatch> {
+        requireUserId()
+        return try {
+            val snap = db.collection("workspaces").document(workspaceId).collection("batches")
+                .orderBy(FieldPath.documentId())
+                .get(Source.CACHE)
+                .await()
+            val docs = snap.documents
+            val batches = sortBatchesFefo(
+                docs.mapNotNull { documentToStockBatch(it) }.distinctBy { it.id },
+            )
+            PagedFirestoreResult(
+                items = batches,
+                lastSnapshot = docs.lastOrNull(),
+                hasMore = false,
+                isFromCache = true,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(batches.asSequence().map { it.updatedAt }),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchWorkspaceBatchesFromCache failed for $workspaceId", e)
+            PagedFirestoreResult(emptyList(), null, hasMore = false, isFromCache = true, hasPendingWrites = false)
+        }
+    }
+
+    suspend fun fetchWorkspaceWarehousesFromCache(workspaceId: String): PagedFirestoreResult<Warehouse> {
+        requireUserId()
+        return try {
+            val snap = db.collection("workspaces").document(workspaceId).collection("warehouses")
+                .get(Source.CACHE)
+                .await()
+            val warehouses = snap.documents.mapNotNull { documentToWarehouse(it) }
+                .distinctBy { it.id }
+                .sortedWith(compareByDescending<Warehouse> { it.isDefault }.thenBy { it.name.lowercase() })
+            PagedFirestoreResult(
+                items = warehouses,
+                lastSnapshot = snap.documents.lastOrNull(),
+                hasMore = false,
+                isFromCache = true,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(warehouses.asSequence().map { it.updatedAt }),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchWorkspaceWarehousesFromCache failed for $workspaceId", e)
+            PagedFirestoreResult(emptyList(), null, hasMore = false, isFromCache = true, hasPendingWrites = false)
+        }
+    }
+
+    suspend fun fetchWorkspaceCountHistoryFromCache(workspaceId: String): PagedFirestoreResult<CountHistory> {
+        requireUserId()
+        return try {
+            val snap = db.collection("workspaces").document(workspaceId).collection("countHistory")
+                .orderBy("countedAt", Query.Direction.DESCENDING)
+                .get(Source.CACHE)
+                .await()
+            val docs = snap.documents
+            val records = docs.mapNotNull { documentToCountHistory(it) }.distinctBy { it.id }
+            PagedFirestoreResult(
+                items = records,
+                lastSnapshot = docs.lastOrNull(),
+                hasMore = false,
+                isFromCache = true,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(records.asSequence().map { it.countedAt }),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchWorkspaceCountHistoryFromCache failed for $workspaceId", e)
+            PagedFirestoreResult(emptyList(), null, hasMore = false, isFromCache = true, hasPendingWrites = false)
+        }
+    }
+
+    suspend fun fetchWorkspaceActivityFromCache(workspaceId: String): PagedFirestoreResult<StockActivity> {
+        requireUserId()
+        return try {
+            val snap = db.collection("workspaces").document(workspaceId).collection("activity")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get(Source.CACHE)
+                .await()
+            val docs = snap.documents
+            val activities = docs.mapNotNull { documentToStockActivity(it) }.distinctBy { it.id }
+            PagedFirestoreResult(
+                items = activities,
+                lastSnapshot = docs.lastOrNull(),
+                hasMore = false,
+                isFromCache = true,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(activities.asSequence().map { it.createdAt }),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchWorkspaceActivityFromCache failed for $workspaceId", e)
+            PagedFirestoreResult(emptyList(), null, hasMore = false, isFromCache = true, hasPendingWrites = false)
+        }
+    }
+
+    suspend fun fetchWorkspaceCountSessionsFromCache(workspaceId: String): PagedFirestoreResult<CountSession> {
+        requireUserId()
+        return try {
+            val snap = db.collection("workspaces").document(workspaceId).collection("countSessions")
+                .orderBy("startedAt", Query.Direction.DESCENDING)
+                .get(Source.CACHE)
+                .await()
+            val sessions = snap.documents.mapNotNull { documentToCountSession(it) }.distinctBy { it.id }
+            PagedFirestoreResult(
+                items = sessions,
+                lastSnapshot = snap.documents.lastOrNull(),
+                hasMore = false,
+                isFromCache = true,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(sessions.asSequence().map { it.updatedAt ?: it.startedAt }),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchWorkspaceCountSessionsFromCache failed for $workspaceId", e)
+            PagedFirestoreResult(emptyList(), null, hasMore = false, isFromCache = true, hasPendingWrites = false)
+        }
+    }
+
+    // --- Paginated Server Reads (limit 20 + startAfter) ---
+
+    suspend fun fetchWorkspaceItemsPage(
+        workspaceId: String,
+        pageSize: Long = DEFAULT_PAGE_SIZE,
+        startAfterSnapshot: DocumentSnapshot? = null,
+        startAfterId: String? = null,
+        source: Source = Source.SERVER,
+    ): PagedFirestoreResult<InventoryItem> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/items"
+        return try {
+            var query: Query = db.collection("workspaces").document(workspaceId).collection("items")
+                .orderBy(FieldPath.documentId())
+                .limit(pageSize)
+            if (startAfterSnapshot != null) {
+                query = query.startAfter(startAfterSnapshot)
+            } else if (!startAfterId.isNullOrBlank()) {
+                query = query.startAfter(startAfterId)
+            }
+            val snap = query.get(source).await()
+            val docs = snap.documents
+            val items = docs.mapNotNull { documentToInventoryItem(it) }
+            PagedFirestoreResult(
+                items = items,
+                lastSnapshot = docs.lastOrNull(),
+                hasMore = docs.size.toLong() >= pageSize,
+                isFromCache = snap.metadata.isFromCache,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(items.asSequence().map { it.updatedAt }),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchItemById(
+        workspaceId: String,
+        itemId: String,
+    ): InventoryItem? {
+        val uid = requireUserId()
+        val cleanWsId = workspaceId.trim()
+        val cleanItemId = itemId.trim()
+        if (cleanWsId.isBlank() || cleanItemId.isBlank()) return null
+        val path = "workspaces/$cleanWsId/items/$cleanItemId"
+        return try {
+            val docRef = db.collection("workspaces").document(cleanWsId)
+                .collection("items").document(cleanItemId)
+            val cachedSnap = runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+            if (cachedSnap != null && cachedSnap.exists()) {
+                return documentToInventoryItem(cachedSnap)
+            }
+            val serverSnap = docRef.get(Source.SERVER).await()
+            if (serverSnap.exists()) documentToInventoryItem(serverSnap) else null
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.GET, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchAllWorkspaceItemsServer(
+        workspaceId: String,
+        pageSize: Long = 250L,
+    ): PagedFirestoreResult<InventoryItem> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/items"
+        return try {
+            val itemsRef = db.collection("workspaces").document(workspaceId).collection("items")
+            val allDocs = mutableListOf<DocumentSnapshot>()
+            var lastDoc: DocumentSnapshot? = null
+            do {
+                var query: Query = itemsRef
+                    .orderBy(FieldPath.documentId())
+                    .limit(pageSize)
+                if (lastDoc != null) {
+                    query = query.startAfter(lastDoc)
+                }
+                val snap = query.get(Source.SERVER).await()
+                val docs = snap.documents
+                allDocs.addAll(docs)
+                lastDoc = docs.lastOrNull()
+            } while (docs.size.toLong() >= pageSize && lastDoc != null)
+
+            val items = allDocs.mapNotNull { documentToInventoryItem(it) }
+                .distinctBy { it.id }
+                .sortedWith(naturalSkuComparator(skuSelector = { it.sku }, nameSelector = { it.name }))
+            PagedFirestoreResult(
+                items = items,
+                lastSnapshot = lastDoc,
+                hasMore = false,
+                isFromCache = false,
+                hasPendingWrites = allDocs.any { it.metadata.hasPendingWrites() },
+                maxTimestamp = maxTimestampOf(items.asSequence().map { it.updatedAt }),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchAllWorkspaceBatchesServer(
+        workspaceId: String,
+        pageSize: Long = 250L,
+    ): PagedFirestoreResult<StockBatch> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/batches"
+        return try {
+            val batchesRef = db.collection("workspaces").document(workspaceId).collection("batches")
+            val allDocs = mutableListOf<DocumentSnapshot>()
+            var lastDoc: DocumentSnapshot? = null
+            do {
+                var query: Query = batchesRef
+                    .orderBy(FieldPath.documentId())
+                    .limit(pageSize)
+                if (lastDoc != null) {
+                    query = query.startAfter(lastDoc)
+                }
+                val snap = query.get(Source.SERVER).await()
+                val docs = snap.documents
+                allDocs.addAll(docs)
+                lastDoc = docs.lastOrNull()
+            } while (docs.size.toLong() >= pageSize && lastDoc != null)
+
+            val batches = sortBatchesFefo(
+                allDocs.mapNotNull { documentToStockBatch(it) }.distinctBy { it.id },
+            )
+            PagedFirestoreResult(
+                items = batches,
+                lastSnapshot = lastDoc,
+                hasMore = false,
+                isFromCache = false,
+                hasPendingWrites = allDocs.any { it.metadata.hasPendingWrites() },
+                maxTimestamp = maxTimestampOf(batches.asSequence().map { it.updatedAt }),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchAllWorkspaceCountHistoryServer(
+        workspaceId: String,
+        pageSize: Long = 250L,
+    ): PagedFirestoreResult<CountHistory> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/countHistory"
+        return try {
+            val historyRef = db.collection("workspaces").document(workspaceId).collection("countHistory")
+            val allDocs = mutableListOf<DocumentSnapshot>()
+            var lastDoc: DocumentSnapshot? = null
+            do {
+                var query: Query = historyRef
+                    .orderBy("countedAt", Query.Direction.DESCENDING)
+                    .limit(pageSize)
+                if (lastDoc != null) {
+                    query = query.startAfter(lastDoc)
+                }
+                val snap = query.get(Source.SERVER).await()
+                val docs = snap.documents
+                allDocs.addAll(docs)
+                lastDoc = docs.lastOrNull()
+            } while (docs.size.toLong() >= pageSize && lastDoc != null)
+
+            val records = allDocs.mapNotNull { documentToCountHistory(it) }.distinctBy { it.id }
+            PagedFirestoreResult(
+                items = records,
+                lastSnapshot = lastDoc,
+                hasMore = false,
+                isFromCache = false,
+                hasPendingWrites = allDocs.any { it.metadata.hasPendingWrites() },
+                maxTimestamp = maxTimestampOf(records.asSequence().map { it.countedAt }),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    /**
+     * Targeted 20-item paginated query for a specific warehouse so separate depots load
+     * immediately without forcing a full scan of earlier Main Warehouse pages.
+     * Supports paginating legacy warehouseName-only docs across pages 2+ once warehouseId docs finish.
+     */
+    suspend fun fetchWorkspaceItemsByWarehousePage(
+        workspaceId: String,
+        warehouseId: String,
+        warehouseName: String = "",
+        pageSize: Long = DEFAULT_PAGE_SIZE,
+        startAfterSnapshot: DocumentSnapshot? = null,
+        startAfterNameSnapshot: DocumentSnapshot? = null,
+        warehouseIdDone: Boolean = false,
+        source: Source = Source.SERVER,
+    ): PagedFirestoreResult<InventoryItem> {
+        val uid = requireUserId()
+        val cleanWhId = warehouseId.trim()
+        val cleanWhName = warehouseName.trim()
+        if (cleanWhId.isBlank() && cleanWhName.isBlank()) {
+            return PagedFirestoreResult(emptyList(), null, hasMore = false, isFromCache = false, hasPendingWrites = false)
+        }
+        val path = "workspaces/$workspaceId/items"
+        return try {
+            val itemsRef = db.collection("workspaces").document(workspaceId).collection("items")
+            var hasPending = false
+            var fromCache = false
+            var docs: List<DocumentSnapshot> = emptyList()
+
+            if (cleanWhId.isNotBlank() && !warehouseIdDone) {
+                var queryById: Query = itemsRef
+                    .whereEqualTo("warehouseId", cleanWhId)
+                    .limit(pageSize)
+                if (startAfterSnapshot != null) {
+                    queryById = queryById.startAfter(startAfterSnapshot)
+                }
+                val snapById = queryById.get(source).await()
+                docs = snapById.documents
+                hasPending = snapById.metadata.hasPendingWrites()
+                fromCache = snapById.metadata.isFromCache
+            }
+
+            val itemsById = docs.mapNotNull { documentToInventoryItem(it) }
+            val mergedMap = LinkedHashMap<String, InventoryItem>()
+            itemsById.forEach { if (it.id.isNotBlank()) mergedMap[it.id] = it }
+
+            val hasMorePrimary = cleanWhId.isNotBlank() && !warehouseIdDone && docs.size.toLong() >= pageSize
+            var nextNameSnapshot: DocumentSnapshot? = startAfterNameSnapshot
+            var hasMoreSecondary = false
+
+            // Once warehouseId query has < pageSize results (or is done), paginate legacy warehouseName-only docs across all pages
+            if (!hasMorePrimary && cleanWhName.isNotBlank()) {
+                var queryByName: Query = itemsRef
+                    .whereEqualTo("warehouseName", cleanWhName)
+                    .limit(pageSize)
+                if (startAfterNameSnapshot != null) {
+                    queryByName = queryByName.startAfter(startAfterNameSnapshot)
+                }
+                val snapByName = runCatching { queryByName.get(source).await() }.getOrNull()
+                if (snapByName != null) {
+                    val nameDocs = snapByName.documents
+                    hasPending = hasPending || snapByName.metadata.hasPendingWrites()
+                    nextNameSnapshot = nameDocs.lastOrNull() ?: startAfterNameSnapshot
+                    hasMoreSecondary = nameDocs.size.toLong() >= pageSize
+                    nameDocs.mapNotNull { documentToInventoryItem(it) }
+                        .forEach { item ->
+                            if (item.id.isNotBlank()) {
+                                mergedMap.putIfAbsent(item.id, item)
+                            }
+                        }
+                }
+            }
+
+            val merged = mergedMap.values.toList()
+            PagedFirestoreResult(
+                items = merged,
+                lastSnapshot = docs.lastOrNull() ?: startAfterSnapshot,
+                hasMore = hasMorePrimary || hasMoreSecondary,
+                isFromCache = fromCache,
+                hasPendingWrites = hasPending,
+                maxTimestamp = maxTimestampOf(merged.asSequence().map { it.updatedAt }),
+                secondaryLastSnapshot = nextNameSnapshot,
+                hasMoreSecondary = hasMoreSecondary,
+                hasMorePrimary = hasMorePrimary,
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchWorkspaceBatchesPage(
+        workspaceId: String,
+        pageSize: Long = DEFAULT_PAGE_SIZE,
+        startAfterSnapshot: DocumentSnapshot? = null,
+        startAfterId: String? = null,
+        source: Source = Source.SERVER,
+    ): PagedFirestoreResult<StockBatch> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/batches"
+        return try {
+            var query: Query = db.collection("workspaces").document(workspaceId).collection("batches")
+                .orderBy(FieldPath.documentId())
+                .limit(pageSize)
+            if (startAfterSnapshot != null) {
+                query = query.startAfter(startAfterSnapshot)
+            } else if (!startAfterId.isNullOrBlank()) {
+                query = query.startAfter(startAfterId)
+            }
+            val snap = query.get(source).await()
+            val docs = snap.documents
+            val batches = docs.mapNotNull { documentToStockBatch(it) }
+            PagedFirestoreResult(
+                items = batches,
+                lastSnapshot = docs.lastOrNull(),
+                hasMore = docs.size.toLong() >= pageSize,
+                isFromCache = snap.metadata.isFromCache,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(batches.asSequence().map { it.updatedAt }),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchWorkspaceWarehousesServer(
+        workspaceId: String,
+        pageSize: Long = 100L,
+    ): PagedFirestoreResult<Warehouse> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/warehouses"
+        return try {
+            val snap = db.collection("workspaces").document(workspaceId).collection("warehouses")
+                .limit(pageSize)
+                .get(Source.SERVER)
+                .await()
+            val docs = snap.documents
+            val warehouses = docs.mapNotNull { documentToWarehouse(it) }
+                .sortedWith(compareByDescending<Warehouse> { it.isDefault }.thenBy { it.name.lowercase() })
+            PagedFirestoreResult(
+                items = warehouses,
+                lastSnapshot = docs.lastOrNull(),
+                hasMore = docs.size.toLong() >= pageSize,
+                isFromCache = snap.metadata.isFromCache,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(warehouses.asSequence().map { it.updatedAt }),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchWorkspaceCountHistoryPage(
+        workspaceId: String,
+        pageSize: Long = DEFAULT_PAGE_SIZE,
+        startAfterSnapshot: DocumentSnapshot? = null,
+        source: Source = Source.SERVER,
+    ): PagedFirestoreResult<CountHistory> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/countHistory"
+        return try {
+            var query: Query = db.collection("workspaces").document(workspaceId).collection("countHistory")
+                .orderBy("countedAt", Query.Direction.DESCENDING)
+                .limit(pageSize)
+            if (startAfterSnapshot != null) {
+                query = query.startAfter(startAfterSnapshot)
+            }
+            val snap = query.get(source).await()
+            val docs = snap.documents
+            val records = docs.mapNotNull { documentToCountHistory(it) }
+            PagedFirestoreResult(
+                items = records,
+                lastSnapshot = docs.lastOrNull(),
+                hasMore = docs.size.toLong() >= pageSize,
+                isFromCache = snap.metadata.isFromCache,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(records.asSequence().map { it.countedAt }),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchWorkspaceActivityPage(
+        workspaceId: String,
+        pageSize: Long = DEFAULT_PAGE_SIZE,
+        startAfterSnapshot: DocumentSnapshot? = null,
+        source: Source = Source.SERVER,
+    ): PagedFirestoreResult<StockActivity> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/activity"
+        return try {
+            var query: Query = db.collection("workspaces").document(workspaceId).collection("activity")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(pageSize)
+            if (startAfterSnapshot != null) {
+                query = query.startAfter(startAfterSnapshot)
+            }
+            val snap = query.get(source).await()
+            val docs = snap.documents
+            val activities = docs.mapNotNull { documentToStockActivity(it) }
+            PagedFirestoreResult(
+                items = activities,
+                lastSnapshot = docs.lastOrNull(),
+                hasMore = docs.size.toLong() >= pageSize,
+                isFromCache = snap.metadata.isFromCache,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(activities.asSequence().map { it.createdAt }),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchWorkspaceCountSessionsServer(
+        workspaceId: String,
+        pageSize: Long = DEFAULT_PAGE_SIZE,
+    ): PagedFirestoreResult<CountSession> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/countSessions"
+        return try {
+            val snap = db.collection("workspaces").document(workspaceId).collection("countSessions")
+                .orderBy("startedAt", Query.Direction.DESCENDING)
+                .limit(pageSize)
+                .get(Source.SERVER)
+                .await()
+            val docs = snap.documents
+            val sessions = docs.mapNotNull { documentToCountSession(it) }
+            PagedFirestoreResult(
+                items = sessions,
+                lastSnapshot = docs.lastOrNull(),
+                hasMore = docs.size.toLong() >= pageSize,
+                isFromCache = snap.metadata.isFromCache,
+                hasPendingWrites = snap.metadata.hasPendingWrites(),
+                maxTimestamp = maxTimestampOf(sessions.asSequence().map { it.updatedAt ?: it.startedAt }),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    // --- Delta Sync Queries (whereGreaterThan lastSyncTime) ---
+
+    suspend fun fetchWorkspaceItemsDelta(
+        workspaceId: String,
+        since: Timestamp,
+    ): DeltaSyncResult<InventoryItem> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/items"
+        return try {
+            val itemsRef = db.collection("workspaces").document(workspaceId).collection("items")
+            val byUpdatedAt = itemsRef
+                .whereGreaterThan("updatedAt", since)
+                .orderBy("updatedAt", Query.Direction.ASCENDING)
+                .get(Source.SERVER)
+                .await()
+                .documents
+                .mapNotNull { documentToInventoryItem(it) }
+
+            val mergedById = LinkedHashMap<String, InventoryItem>()
+            byUpdatedAt.forEach { if (it.id.isNotBlank()) mergedById[it.id] = it }
+
+            val byLastUpdated = runCatching {
+                itemsRef
+                    .whereGreaterThan("lastUpdated", since)
+                    .orderBy("lastUpdated", Query.Direction.ASCENDING)
+                    .get(Source.SERVER)
+                    .await()
+                    .documents
+                    .mapNotNull { documentToInventoryItem(it) }
+            }.getOrDefault(emptyList())
+            byLastUpdated.forEach { if (it.id.isNotBlank()) mergedById.putIfAbsent(it.id, it) }
+
+            val changed = mergedById.values.toList()
+            DeltaSyncResult(
+                changedItems = changed,
+                maxTimestamp = maxTimestampOf(changed.asSequence().map { it.updatedAt }, since),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchWorkspaceBatchesDelta(
+        workspaceId: String,
+        since: Timestamp,
+    ): DeltaSyncResult<StockBatch> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/batches"
+        return try {
+            val batchesRef = db.collection("workspaces").document(workspaceId).collection("batches")
+            val byUpdatedAt = batchesRef
+                .whereGreaterThan("updatedAt", since)
+                .orderBy("updatedAt", Query.Direction.ASCENDING)
+                .get(Source.SERVER)
+                .await()
+                .documents
+                .mapNotNull { documentToStockBatch(it) }
+
+            val mergedById = LinkedHashMap<String, StockBatch>()
+            byUpdatedAt.forEach { if (it.id.isNotBlank()) mergedById[it.id] = it }
+
+            val byLastUpdated = runCatching {
+                batchesRef
+                    .whereGreaterThan("lastUpdated", since)
+                    .orderBy("lastUpdated", Query.Direction.ASCENDING)
+                    .get(Source.SERVER)
+                    .await()
+                    .documents
+                    .mapNotNull { documentToStockBatch(it) }
+            }.getOrDefault(emptyList())
+            byLastUpdated.forEach { if (it.id.isNotBlank()) mergedById.putIfAbsent(it.id, it) }
+
+            val changed = mergedById.values.toList()
+            DeltaSyncResult(
+                changedItems = changed,
+                maxTimestamp = maxTimestampOf(changed.asSequence().map { it.updatedAt }, since),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchWorkspaceWarehousesDelta(
+        workspaceId: String,
+        since: Timestamp,
+    ): DeltaSyncResult<Warehouse> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/warehouses"
+        return try {
+            val changed = db.collection("workspaces").document(workspaceId).collection("warehouses")
+                .whereGreaterThan("updatedAt", since)
+                .orderBy("updatedAt", Query.Direction.ASCENDING)
+                .get(Source.SERVER)
+                .await()
+                .documents
+                .mapNotNull { documentToWarehouse(it) }
+            DeltaSyncResult(
+                changedItems = changed,
+                maxTimestamp = maxTimestampOf(changed.asSequence().map { it.updatedAt }, since),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchWorkspaceCountHistoryDelta(
+        workspaceId: String,
+        since: Timestamp,
+    ): DeltaSyncResult<CountHistory> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/countHistory"
+        val deltaPageSize = 100L
+        return try {
+            val historyRef = db.collection("workspaces").document(workspaceId).collection("countHistory")
+            val mergedById = LinkedHashMap<String, CountHistory>()
+            var lastDoc: DocumentSnapshot? = null
+            do {
+                var query: Query = historyRef
+                    .whereGreaterThan("countedAt", since)
+                    .orderBy("countedAt", Query.Direction.ASCENDING)
+                    .limit(deltaPageSize)
+                if (lastDoc != null) {
+                    query = query.startAfter(lastDoc)
+                }
+                val docs = query.get(Source.SERVER).await().documents
+                docs.mapNotNull { documentToCountHistory(it) }.forEach { rec ->
+                    if (rec.id.isNotBlank()) mergedById[rec.id] = rec
+                }
+                lastDoc = docs.lastOrNull()
+            } while (docs.size.toLong() >= deltaPageSize && lastDoc != null)
+
+            val changed = mergedById.values.toList()
+            DeltaSyncResult(
+                changedItems = changed,
+                maxTimestamp = maxTimestampOf(changed.asSequence().map { it.countedAt }, since),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchWorkspaceActivityDelta(
+        workspaceId: String,
+        since: Timestamp,
+    ): DeltaSyncResult<StockActivity> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/activity"
+        val deltaPageSize = 100L
+        return try {
+            val activityRef = db.collection("workspaces").document(workspaceId).collection("activity")
+            val mergedById = LinkedHashMap<String, StockActivity>()
+            var lastDoc: DocumentSnapshot? = null
+            do {
+                var query: Query = activityRef
+                    .whereGreaterThan("createdAt", since)
+                    .orderBy("createdAt", Query.Direction.ASCENDING)
+                    .limit(deltaPageSize)
+                if (lastDoc != null) {
+                    query = query.startAfter(lastDoc)
+                }
+                val docs = query.get(Source.SERVER).await().documents
+                docs.mapNotNull { documentToStockActivity(it) }.forEach { act ->
+                    if (act.id.isNotBlank()) mergedById[act.id] = act
+                }
+                lastDoc = docs.lastOrNull()
+            } while (docs.size.toLong() >= deltaPageSize && lastDoc != null)
+
+            val changed = mergedById.values.toList()
+            DeltaSyncResult(
+                changedItems = changed,
+                maxTimestamp = maxTimestampOf(changed.asSequence().map { it.createdAt }, since),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    suspend fun fetchWorkspaceCountSessionsDelta(
+        workspaceId: String,
+        since: Timestamp,
+    ): DeltaSyncResult<CountSession> {
+        val uid = requireUserId()
+        val path = "workspaces/$workspaceId/countSessions"
+        return try {
+            val changed = db.collection("workspaces").document(workspaceId).collection("countSessions")
+                .whereGreaterThan("updatedAt", since)
+                .orderBy("updatedAt", Query.Direction.ASCENDING)
+                .get(Source.SERVER)
+                .await()
+                .documents
+                .mapNotNull { documentToCountSession(it) }
+            DeltaSyncResult(
+                changedItems = changed,
+                maxTimestamp = maxTimestampOf(changed.asSequence().map { it.updatedAt ?: it.startedAt }, since),
+            )
+        } catch (error: Throwable) {
+            unwrapAndLogError(error, OperationType.LIST, path, uid)
+            throw error
+        }
+    }
+
+    private fun maxTimestampOf(
+        candidates: Sequence<Timestamp?>,
+        baseline: Timestamp? = null,
+    ): Timestamp? {
+        var best = baseline
+        candidates.forEach { ts ->
+            if (ts != null) {
+                val cur = best
+                if (cur == null) {
+                    best = ts
+                } else {
+                    val cmp = ts.seconds.compareTo(cur.seconds).let {
+                        if (it != 0) it else ts.nanoseconds.compareTo(cur.nanoseconds)
+                    }
+                    if (cmp > 0) best = ts
+                }
+            }
+        }
+        return best
     }
 
     suspend fun ensureInitialWorkspace(): Result<String> {
@@ -406,7 +1239,9 @@ class InventoryRepository(
         val profileSnap = profileRef.get().await()
         val actorName = currentActorName()
 
-        wsRef.set(
+        val batch = db.batch()
+        batch.set(
+            wsRef,
             mapOf(
                 "name" to name,
                 "ownerId" to uid,
@@ -419,9 +1254,7 @@ class InventoryRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             ),
-        ).await()
-
-        val batch = db.batch()
+        )
         batch.set(
             inviteRef,
             mapOf(
@@ -452,10 +1285,10 @@ class InventoryRepository(
                 ),
             )
         }
+        batch.commit().await()
 
         val defaultWhRef = wsRef.collection("warehouses").document()
-        batch.set(
-            defaultWhRef,
+        defaultWhRef.set(
             mapOf(
                 "workspaceId" to wsRef.id,
                 "code" to "WH-01",
@@ -469,9 +1302,7 @@ class InventoryRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             ),
-        )
-
-        batch.commit().await()
+        ).await()
         return Workspace(
             id = wsRef.id,
             name = name,
@@ -528,13 +1359,17 @@ class InventoryRepository(
                 val existingNames = existingCheck.get("memberNames") as? Map<*, *>
                 val existingName = existingNames?.get(uid) as? String
                 if (existingName != actorName) {
-                    runCatching {
+                    try {
                         wsRef.update(
                             mapOf(
                                 "memberNames.$uid" to actorName,
                                 "updatedAt" to FieldValue.serverTimestamp(),
                             ),
                         ).await()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("InventoryRepository", "Could not sync member display name on join for $uid", e)
                     }
                 }
             }
@@ -590,7 +1425,15 @@ class InventoryRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, invitePath)
-            Result.failure(e)
+            val mappedError = if (
+                e is FirebaseFirestoreException &&
+                e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+            ) {
+                IllegalAccessException("Unable to join workspace — your account was removed or blocked by the workspace Admin.")
+            } else {
+                e
+            }
+            Result.failure(mappedError)
         }
     }
 
@@ -728,7 +1571,14 @@ class InventoryRepository(
             return Result.failure(IllegalAccessException("Only workspace Admin can manage team access."))
         }
         val wsRef = db.collection("workspaces").document(workspace.id)
-        val nextBlocked = if (blocked) workspace.nonOwnerMemberUids() else emptyList()
+        val removedBlocked = workspace.blockedMemberUids.filter {
+            it.isNotBlank() && it !in workspace.memberUids && it != workspace.ownerId
+        }
+        val nextBlocked = if (blocked) {
+            (workspace.nonOwnerMemberUids() + removedBlocked).distinct()
+        } else {
+            removedBlocked
+        }
         return try {
             wsRef.update(
                 mapOf(
@@ -764,9 +1614,12 @@ class InventoryRepository(
         return try {
             val payload = mutableMapOf<String, Any>(
                 "memberUids" to FieldValue.arrayRemove(targetUid),
-                "blockedMemberUids" to FieldValue.arrayRemove(targetUid),
+                "blockedMemberUids" to FieldValue.arrayUnion(targetUid),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
+            if (targetUid in workspace.supervisorUids) {
+                payload["supervisorUids"] = FieldValue.arrayRemove(targetUid)
+            }
             if (targetUid in workspace.memberUids) {
                 payload["memberCount"] = FieldValue.increment(-1L)
             }
@@ -774,6 +1627,43 @@ class InventoryRepository(
                 payload["memberNames.$targetUid"] = FieldValue.delete()
             }
             wsRef.update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, wsRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateMemberSupervisorRole(
+        workspace: Workspace,
+        targetUid: String,
+        isSupervisor: Boolean,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (!workspace.isOwner(uid)) {
+            return Result.failure(IllegalAccessException("Only workspace Owner can manage Supervisor roles."))
+        }
+        if (targetUid.isBlank() || targetUid == workspace.ownerId || targetUid !in workspace.memberUids) {
+            return Result.failure(IllegalArgumentException("Select an active non-owner workspace member."))
+        }
+        val wsRef = db.collection("workspaces").document(workspace.id)
+        return try {
+            wsRef.update(
+                mapOf(
+                    "supervisorUids" to if (isSupervisor) {
+                        FieldValue.arrayUnion(targetUid)
+                    } else {
+                        FieldValue.arrayRemove(targetUid)
+                    },
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -830,6 +1720,9 @@ class InventoryRepository(
                 "memberUids" to FieldValue.arrayRemove(uid),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
+            if (uid in workspace.supervisorUids) {
+                payload["supervisorUids"] = FieldValue.arrayRemove(uid)
+            }
             if (uid in workspace.memberUids) {
                 payload["memberCount"] = FieldValue.increment(-1L)
             }
@@ -871,6 +1764,41 @@ class InventoryRepository(
         }
     }
 
+    suspend fun updateWorkspaceVarianceTolerance(
+        workspace: Workspace,
+        tolerancePct: Double,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (!workspace.isSupervisorOrOwner(uid)) {
+            return Result.failure(IllegalAccessException("Only Supervisors or Owners can change Variance Tolerance %."))
+        }
+        val clamped = kotlin.math.round(
+            tolerancePct.coerceIn(
+                Workspace.MIN_VARIANCE_TOLERANCE_PCT,
+                Workspace.MAX_VARIANCE_TOLERANCE_PCT,
+            ) * 10.0,
+        ) / 10.0
+        val wsRef = db.collection("workspaces").document(workspace.id)
+        return try {
+            wsRef.update(
+                mapOf(
+                    "varianceTolerancePct" to clamped,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, wsRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun startNewCountSession(
         workspaceId: String,
         title: String,
@@ -899,8 +1827,12 @@ class InventoryRepository(
 
         val scopedItems = allItems.filter { item ->
             val matchesWh = scopeWhId.isBlank() ||
-                item.warehouseId == scopeWhId ||
-                item.locationCounts.any { it.warehouseId == scopeWhId }
+                item.warehouseId.trim() == scopeWhId ||
+                (scopeWhName.isNotBlank() && item.warehouseName.trim().equals(scopeWhName, ignoreCase = true)) ||
+                item.locationCounts.any {
+                    it.warehouseId.trim() == scopeWhId ||
+                        (scopeWhName.isNotBlank() && it.warehouseName.trim().equals(scopeWhName, ignoreCase = true))
+                }
             val matchesCat = cleanCategory.isBlank() ||
                 item.category.equals(cleanCategory, ignoreCase = true)
             val matchesAbc = cleanAbcClass.isBlank() ||
@@ -910,9 +1842,14 @@ class InventoryRepository(
 
         return try {
             val prevSnap = if (previousSessionId.isNotBlank() && previousSessionId != newSessionRef.id) {
-                runCatching {
+                try {
                     wsRef.collection("countSessions").document(previousSessionId).get().await()
-                }.getOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("InventoryRepository", "Could not load previous session $previousSessionId", e)
+                    null
+                }
             } else {
                 null
             }
@@ -971,29 +1908,45 @@ class InventoryRepository(
             setupBatch.commit().await()
 
             // Batch 2 (chunked): Reset scoped items to Pending (0%) while preserving ERP inStockQty & past CountHistory
-            scopedItems.chunked(400).forEach { chunk ->
-                val resetBatch = db.batch()
-                chunk.forEach { item ->
-                    resetBatch.update(
-                        wsRef.collection("items").document(item.id),
-                        mapOf(
-                            "physicalCountQty" to null,
-                            "goodCountQty" to null,
-                            "damagedCountQty" to null,
-                            "countSessionId" to newSessionRef.id,
-                            "countSessionTitle" to cleanTitle,
-                            "packageSummary" to "",
-                            "locationCounts" to emptyList<Map<String, Any>>(),
-                            "countedByUid" to "",
-                            "countedByName" to "",
-                            "lastCountedAt" to null,
-                            "updatedByUid" to uid,
-                            "updatedByName" to actorName,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    )
+            var resetCommitted = 0
+            try {
+                scopedItems.chunked(400).forEach { chunk ->
+                    val resetBatch = db.batch()
+                    chunk.forEach { item ->
+                        resetBatch.update(
+                            wsRef.collection("items").document(item.id),
+                            mapOf(
+                                "physicalCountQty" to null,
+                                "goodCountQty" to null,
+                                "damagedCountQty" to null,
+                                "countSessionId" to newSessionRef.id,
+                                "countSessionTitle" to cleanTitle,
+                                "packageSummary" to "",
+                                "locationCounts" to emptyList<Map<String, Any>>(),
+                                "varianceReason" to "",
+                                "recountRequired" to false,
+                                "recountVerifiedByUid" to "",
+                                "recountVerifiedByName" to "",
+                                "recountVerifiedAt" to null,
+                                "countedByUid" to "",
+                                "countedByName" to "",
+                                "lastCountedAt" to null,
+                                "updatedByUid" to uid,
+                                "updatedByName" to actorName,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
+                    resetBatch.commit().await()
+                    resetCommitted += chunk.size
                 }
-                resetBatch.commit().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "Session \"$cleanTitle\" was created, but item reset failed after $resetCommitted of ${scopedItems.size} item(s): ${e.localizedMessage ?: "Write failed"}",
+                    e,
+                )
             }
 
             Result.success(
@@ -1035,9 +1988,14 @@ class InventoryRepository(
 
         return try {
             val sessionSnap = if (sessionId.isNotBlank()) {
-                runCatching {
+                try {
                     wsRef.collection("countSessions").document(sessionId).get().await()
-                }.getOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("InventoryRepository", "Could not load session $sessionId for lock toggle", e)
+                    null
+                }
             } else {
                 null
             }
@@ -1164,19 +2122,30 @@ class InventoryRepository(
         val whRef = wsRef.collection("warehouses").document(warehouse.id)
 
         return try {
+            val defaultClearTargets = if (warehouse.isDefault) {
+                existingWarehouses.filter { it.id != warehouse.id && it.isDefault }
+            } else {
+                emptyList()
+            }
+            val itemsToRename = linkedItems.filter {
+                it.id.isNotBlank() && it.warehouseId == warehouse.id && it.warehouseName != cleanName
+            }
+            val headerOpCount = defaultClearTargets.size + 1
+            val firstBatchItemCapacity = (450 - headerOpCount).coerceAtLeast(0)
+            val firstBatchItems = itemsToRename.take(firstBatchItemCapacity)
+            val remainingItems = itemsToRename.drop(firstBatchItems.size)
+
             val batch = db.batch()
-            if (warehouse.isDefault) {
-                existingWarehouses.filter { it.id != warehouse.id && it.isDefault }.forEach { other ->
-                    batch.update(
-                        wsRef.collection("warehouses").document(other.id),
-                        mapOf(
-                            "isDefault" to false,
-                            "updatedByUid" to uid,
-                            "updatedByName" to actorName,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    )
-                }
+            defaultClearTargets.forEach { other ->
+                batch.update(
+                    wsRef.collection("warehouses").document(other.id),
+                    mapOf(
+                        "isDefault" to false,
+                        "updatedByUid" to uid,
+                        "updatedByName" to actorName,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
             }
             batch.update(
                 whRef,
@@ -1192,21 +2161,45 @@ class InventoryRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             )
-            // Keep denormalized warehouseName in sync on linked inventory items (up to 400 safe in batch)
-            linkedItems.filter { it.warehouseId == warehouse.id && it.warehouseName != cleanName }
-                .take(400)
-                .forEach { linkedItem ->
-                    batch.update(
-                        wsRef.collection("items").document(linkedItem.id),
-                        mapOf(
-                            "warehouseName" to cleanName,
-                            "updatedByUid" to uid,
-                            "updatedByName" to actorName,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    )
-                }
+            firstBatchItems.forEach { linkedItem ->
+                batch.update(
+                    wsRef.collection("items").document(linkedItem.id),
+                    mapOf(
+                        "warehouseName" to cleanName,
+                        "updatedByUid" to uid,
+                        "updatedByName" to actorName,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }
             batch.commit().await()
+
+            var syncedItems = firstBatchItems.size
+            try {
+                remainingItems.chunked(400).forEach { chunk ->
+                    val itemBatch = db.batch()
+                    chunk.forEach { linkedItem ->
+                        itemBatch.update(
+                            wsRef.collection("items").document(linkedItem.id),
+                            mapOf(
+                                "warehouseName" to cleanName,
+                                "updatedByUid" to uid,
+                                "updatedByName" to actorName,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
+                    itemBatch.commit().await()
+                    syncedItems += chunk.size
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "Warehouse saved, but item name sync failed after $syncedItems of ${itemsToRename.size} SKU(s): ${e.localizedMessage ?: "Write failed"}",
+                    e,
+                )
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1232,25 +2225,55 @@ class InventoryRepository(
         val whRef = wsRef.collection("warehouses").document(warehouse.id)
 
         return try {
-            val batch = db.batch()
-            batch.delete(whRef)
             val fallbackId = fallbackWarehouse?.id.orEmpty()
             val fallbackName = fallbackWarehouse?.name.orEmpty()
-            linkedItems.filter { it.warehouseId == warehouse.id }
-                .take(450)
-                .forEach { item ->
-                    batch.update(
-                        wsRef.collection("items").document(item.id),
-                        mapOf(
-                            "warehouseId" to fallbackId,
-                            "warehouseName" to fallbackName,
-                            "updatedByUid" to uid,
-                            "updatedByName" to actorName,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
+            val itemsToReassign = linkedItems.filter {
+                it.id.isNotBlank() && (
+                    it.warehouseId.trim() == warehouse.id.trim() ||
+                        (it.warehouseId.isBlank() && it.warehouseName.trim().equals(warehouse.name.trim(), ignoreCase = true))
                     )
+            }
+            val itemChunks = if (itemsToReassign.isEmpty()) emptyList() else itemsToReassign.chunked(400)
+            if (itemChunks.isEmpty()) {
+                val batch = db.batch()
+                batch.delete(whRef)
+                batch.commit().await()
+            } else {
+                var reassignedCount = 0
+                itemChunks.forEachIndexed { idx, chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { item ->
+                        batch.update(
+                            wsRef.collection("items").document(item.id),
+                            mapOf(
+                                "warehouseId" to fallbackId,
+                                "warehouseName" to fallbackName,
+                                "updatedByUid" to uid,
+                                "updatedByName" to actorName,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
+                    // Delete the warehouse document only with the final reassignment batch so items never dangle on partial failure.
+                    if (idx == itemChunks.lastIndex) {
+                        batch.delete(whRef)
+                    }
+                    try {
+                        batch.commit().await()
+                        reassignedCount += chunk.size
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (reassignedCount > 0) {
+                            throw IllegalStateException(
+                                "Reassigned $reassignedCount of ${itemsToReassign.size} SKU(s) before error; warehouse was kept: ${e.localizedMessage ?: "Write failed"}",
+                                e,
+                            )
+                        }
+                        throw e
+                    }
                 }
-            batch.commit().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1281,6 +2304,7 @@ class InventoryRepository(
         val wsRef = db.collection("workspaces").document(workspaceId)
 
         return try {
+            var committed = 0
             validItems.chunked(400).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { item ->
@@ -1295,7 +2319,20 @@ class InventoryRepository(
                         ),
                     )
                 }
-                batch.commit().await()
+                try {
+                    batch.commit().await()
+                    committed += chunk.size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (committed > 0) {
+                        throw IllegalStateException(
+                            "Assigned $committed of ${validItems.size} item(s) before error: ${e.localizedMessage ?: "Write failed"}",
+                            e,
+                        )
+                    }
+                    throw e
+                }
             }
             Result.success(validItems.size)
         } catch (e: CancellationException) {
@@ -1323,6 +2360,7 @@ class InventoryRepository(
         val wsRef = db.collection("workspaces").document(workspaceId)
 
         return try {
+            var committed = 0
             validItems.chunked(400).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { item ->
@@ -1336,7 +2374,76 @@ class InventoryRepository(
                         ),
                     )
                 }
-                batch.commit().await()
+                try {
+                    batch.commit().await()
+                    committed += chunk.size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (committed > 0) {
+                        throw IllegalStateException(
+                            "Updated ABC class on $committed of ${validItems.size} item(s) before error: ${e.localizedMessage ?: "Write failed"}",
+                            e,
+                        )
+                    }
+                    throw e
+                }
+            }
+            Result.success(validItems.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "workspaces/$workspaceId/items")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun assignItemsMinOrderQty(
+        workspaceId: String,
+        items: List<InventoryItem>,
+        minOrderQty: Double,
+    ): Result<Int> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val validItems = items.filter { it.id.isNotBlank() }
+        if (validItems.isEmpty()) return Result.success(0)
+
+        val safeMinQty = roundQty3(minOrderQty.coerceIn(0.0, 100_000_000.0))
+        val actorName = currentActorName()
+        val wsRef = db.collection("workspaces").document(workspaceId)
+
+        return try {
+            var committed = 0
+            validItems.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { item ->
+                    batch.update(
+                        wsRef.collection("items").document(item.id),
+                        mapOf(
+                            "minOrderQty" to safeMinQty,
+                            "updatedByUid" to uid,
+                            "updatedByName" to actorName,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+                try {
+                    batch.commit().await()
+                    committed += chunk.size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (committed > 0) {
+                        throw IllegalStateException(
+                            "Updated reorder level on $committed of ${validItems.size} item(s) before error: ${e.localizedMessage ?: "Write failed"}",
+                            e,
+                        )
+                    }
+                    throw e
+                }
             }
             Result.success(validItems.size)
         } catch (e: CancellationException) {
@@ -1349,7 +2456,11 @@ class InventoryRepository(
 
     // --- Read-Only Synced Inventory Item Cleanup (Items created strictly by Access sync.py) ---
 
-    suspend fun deleteItem(workspaceId: String, item: InventoryItem): Result<Unit> {
+    suspend fun deleteItem(
+        workspaceId: String,
+        item: InventoryItem,
+        linkedBatches: List<StockBatch> = emptyList(),
+    ): Result<Unit> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
@@ -1361,23 +2472,69 @@ class InventoryRepository(
         val activityRef = wsRef.collection("activity").document()
 
         return try {
-            val batch = db.batch()
-            batch.delete(itemRef)
-            batch.set(
-                activityRef,
-                mapOf(
-                    "workspaceId" to workspaceId,
-                    "itemId" to item.id,
-                    "itemName" to item.name,
-                    "action" to ActivityAction.DELETED.value,
-                    "delta" to roundQty3(-item.inStockQty),
-                    "resultingQty" to 0.0,
-                    "actorUid" to uid,
-                    "actorName" to actorName,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                ),
+            val batchIds = fetchKnownBatchIdsForItem(
+                wsRef = wsRef,
+                itemId = item.id,
+                localExisting = linkedBatches.filter { it.itemId == item.id },
             )
-            batch.commit().await()
+            if (2 + batchIds.size <= 450) {
+                val batch = db.batch()
+                batch.delete(itemRef)
+                batch.set(
+                    activityRef,
+                    mapOf(
+                        "workspaceId" to workspaceId,
+                        "itemId" to item.id,
+                        "itemName" to item.name,
+                        "action" to ActivityAction.DELETED.value,
+                        "delta" to roundQty3(-item.inStockQty),
+                        "resultingQty" to 0.0,
+                        "actorUid" to uid,
+                        "actorName" to actorName,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                batchIds.forEach { batchId ->
+                    batch.delete(wsRef.collection("batches").document(batchId))
+                }
+                batch.commit().await()
+            } else {
+                var deletedBatches = 0
+                try {
+                    batchIds.chunked(400).forEach { chunk ->
+                        val chunkBatch = db.batch()
+                        chunk.forEach { batchId ->
+                            chunkBatch.delete(wsRef.collection("batches").document(batchId))
+                        }
+                        chunkBatch.commit().await()
+                        deletedBatches += chunk.size
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw IllegalStateException(
+                        "Failed while removing linked batches ($deletedBatches of ${batchIds.size} deleted): ${e.localizedMessage ?: "Write failed"}",
+                        e,
+                    )
+                }
+                val batch = db.batch()
+                batch.delete(itemRef)
+                batch.set(
+                    activityRef,
+                    mapOf(
+                        "workspaceId" to workspaceId,
+                        "itemId" to item.id,
+                        "itemName" to item.name,
+                        "action" to ActivityAction.DELETED.value,
+                        "delta" to roundQty3(-item.inStockQty),
+                        "resultingQty" to 0.0,
+                        "actorUid" to uid,
+                        "actorName" to actorName,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                batch.commit().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1403,13 +2560,17 @@ class InventoryRepository(
         val actorName = currentActorName()
         val wsRef = db.collection("workspaces").document(workspaceId)
         val itemIds = validItems.map { it.id }.toSet()
-        val batchesToDelete = linkedBatches.filter { it.itemId in itemIds && it.id.isNotBlank() }
+        val batchIdsToDelete = fetchKnownBatchIdsForItems(
+            wsRef = wsRef,
+            itemIds = itemIds,
+            localExisting = linkedBatches,
+        )
+        val totalAtomicOps = (validItems.size * 2) + batchIdsToDelete.size
 
         return try {
-            // Chunk item deletes + activity log entries (2 ops per item -> max 200 items per batch)
-            validItems.chunked(200).forEach { chunk ->
+            if (totalAtomicOps <= 450) {
                 val batch = db.batch()
-                for (item in chunk) {
+                for (item in validItems) {
                     batch.delete(wsRef.collection("items").document(item.id))
                     val activityRef = wsRef.collection("activity").document()
                     batch.set(
@@ -1427,15 +2588,64 @@ class InventoryRepository(
                         ),
                     )
                 }
-                batch.commit().await()
-            }
-            // Delete orphaned batch/lot records for those deleted items
-            batchesToDelete.chunked(400).forEach { chunk ->
-                val batch = db.batch()
-                chunk.forEach { lot ->
-                    batch.delete(wsRef.collection("batches").document(lot.id))
+                batchIdsToDelete.forEach { batchId ->
+                    batch.delete(wsRef.collection("batches").document(batchId))
                 }
                 batch.commit().await()
+            } else {
+                // Delete dependent batch records before deleting items so items never lose batch references without cleanup
+                var deletedBatches = 0
+                try {
+                    batchIdsToDelete.chunked(400).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { batchId ->
+                            batch.delete(wsRef.collection("batches").document(batchId))
+                        }
+                        batch.commit().await()
+                        deletedBatches += chunk.size
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw IllegalStateException(
+                        "Failed while removing linked batches ($deletedBatches of ${batchIdsToDelete.size} deleted): ${e.localizedMessage ?: "Write failed"}",
+                        e,
+                    )
+                }
+
+                var deletedItemsCount = 0
+                try {
+                    validItems.chunked(200).forEach { chunk ->
+                        val batch = db.batch()
+                        for (item in chunk) {
+                            batch.delete(wsRef.collection("items").document(item.id))
+                            val activityRef = wsRef.collection("activity").document()
+                            batch.set(
+                                activityRef,
+                                mapOf(
+                                    "workspaceId" to workspaceId,
+                                    "itemId" to item.id,
+                                    "itemName" to item.name.take(80),
+                                    "action" to ActivityAction.DELETED.value,
+                                    "delta" to roundQty3(-item.inStockQty),
+                                    "resultingQty" to 0.0,
+                                    "actorUid" to uid,
+                                    "actorName" to actorName,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                ),
+                            )
+                        }
+                        batch.commit().await()
+                        deletedItemsCount += chunk.size
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw IllegalStateException(
+                        "Removed $deletedItemsCount of ${validItems.size} item(s) before error: ${e.localizedMessage ?: "Write failed"}",
+                        e,
+                    )
+                }
             }
             Result.success(validItems.size)
         } catch (e: CancellationException) {
@@ -1448,6 +2658,45 @@ class InventoryRepository(
 
     // --- Physical Stock Counting (Never Overwrites ERP Closing Balance inStockQty) ---
 
+    private class ConcurrentBatchRetryException : Exception()
+
+    private fun isOfflineTransactionError(error: Throwable): Boolean {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        return firestoreError?.code == FirebaseFirestoreException.Code.UNAVAILABLE
+    }
+
+    private fun sanitizeLocationList(
+        locations: List<LocationCountBreakdown>,
+        defaultUom: String,
+    ): List<LocationCountBreakdown> = locations
+        .filter { it.locationName.trim().isNotBlank() }
+        .take(100)
+        .map { loc ->
+            LocationCountBreakdown(
+                locationName = loc.locationName.trim().take(60),
+                warehouseId = loc.warehouseId.trim().take(128),
+                warehouseName = loc.warehouseName.trim().take(60),
+                quantity = roundQty3(loc.quantity.coerceIn(0.0, 100_000_000.0)),
+                uom = loc.uom.trim().ifBlank { defaultUom }.take(24),
+                packageSummary = loc.packageSummary.trim().take(160),
+            )
+        }
+
+    private fun locationListToFirestoreMaps(
+        locations: List<LocationCountBreakdown>,
+    ): List<Map<String, Any>> = locations.map { loc ->
+        mapOf(
+            "locationName" to loc.locationName,
+            "warehouseId" to loc.warehouseId,
+            "warehouseName" to loc.warehouseName,
+            "quantity" to loc.quantity,
+            "uom" to loc.uom,
+            "packageSummary" to loc.packageSummary,
+        )
+    }
+
     suspend fun savePhysicalCount(
         workspaceId: String,
         item: InventoryItem,
@@ -1458,7 +2707,11 @@ class InventoryRepository(
         sessionTitle: String = "",
         batchesForItem: List<StockBatch> = emptyList(),
         locationCounts: List<LocationCountBreakdown> = item.locationCounts,
+        initialLocationCounts: List<LocationCountBreakdown> = item.locationCounts,
+        initialDamagedCountQty: Double? = item.effectiveDamagedCountQty,
         packageSummary: String = "",
+        varianceReason: String = "",
+        tolerancePct: Double = Workspace.DEFAULT_VARIANCE_TOLERANCE_PCT,
         notes: String = "",
     ): Result<Unit> {
         val uid = try {
@@ -1486,112 +2739,409 @@ class InventoryRepository(
         val cleanSessionId = sessionId.trim().take(128)
         val cleanSessionTitle = sessionTitle.trim().take(80)
         val cleanUom = item.uom.trim().ifBlank { "pcs" }.take(24)
-        val cleanLocations = if (safeCount == null) {
-            emptyList()
-        } else {
-            locationCounts
-                .filter { it.locationName.trim().isNotBlank() }
-                .take(100)
-                .map { loc ->
-                    LocationCountBreakdown(
-                        locationName = loc.locationName.trim().take(60),
-                        warehouseId = loc.warehouseId.trim().take(128),
-                        warehouseName = loc.warehouseName.trim().take(60),
-                        quantity = roundQty3(loc.quantity.coerceIn(0.0, 100_000_000.0)),
-                        uom = loc.uom.trim().ifBlank { cleanUom }.take(24),
-                        packageSummary = loc.packageSummary.trim().take(160),
-                    )
-                }
-        }
-        val locationMaps = cleanLocations.map { loc ->
-            mapOf(
-                "locationName" to loc.locationName,
-                "warehouseId" to loc.warehouseId,
-                "warehouseName" to loc.warehouseName,
-                "quantity" to loc.quantity,
-                "uom" to loc.uom,
-                "packageSummary" to loc.packageSummary,
-            )
-        }
-        val resolvedPkgSummary = when {
-            safeCount == null -> ""
-            packageSummary.isNotBlank() -> packageSummary.trim().take(300)
-            cleanLocations.any { it.packageSummary.isNotBlank() } -> summarizeLocationPackages(cleanLocations)
-            batchesForItem.isNotEmpty() &&
-                isZeroQty(safeCount - roundQty3(batchesForItem.sumOf { it.quantity })) ->
-                summarizeBatchPackages(batchesForItem)
-            else -> ""
-        }
+        val cleanLocations = if (safeCount == null) emptyList() else sanitizeLocationList(locationCounts, cleanUom)
+        val cleanInitialLocations = if (safeCount == null) emptyList() else sanitizeLocationList(initialLocationCounts, cleanUom)
         val actorName = currentActorName()
         val wsRef = db.collection("workspaces").document(workspaceId)
         val itemRef = wsRef.collection("items").document(item.id)
 
-        return try {
-            val batch = db.batch()
-            val payload = mutableMapOf<String, Any?>(
-                "physicalCountQty" to safeCount,
-                "goodCountQty" to resolvedGood,
-                "damagedCountQty" to resolvedDamaged,
-                "countSessionId" to if (safeCount != null) cleanSessionId else item.countSessionId.take(128),
-                "countSessionTitle" to if (safeCount != null) cleanSessionTitle else item.countSessionTitle.take(80),
-                "packageSummary" to resolvedPkgSummary,
-                "locationCounts" to locationMaps,
-                "countNotes" to if (safeCount != null) notes.trim().take(300) else "",
-                "countedByUid" to if (safeCount != null) uid else "",
-                "countedByName" to if (safeCount != null) actorName else "",
-                "lastCountedAt" to if (safeCount != null) FieldValue.serverTimestamp() else null,
-                "updatedByUid" to uid,
-                "updatedByName" to actorName,
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-            batch.update(itemRef, payload)
-
-            if (safeCount != null) {
-                val variance = roundQty3(safeCount - item.inStockQty)
-                val activityRef = wsRef.collection("activity").document()
-                val labelName = if (item.sku.isNotBlank()) {
-                    "${item.name.take(50)} [Count]"
-                } else {
-                    item.name.take(65)
-                }
-                batch.set(
-                    activityRef,
+        fun applyCountState(
+            serverItem: InventoryItem,
+            updateItem: (Map<String, Any?>) -> Unit,
+            createActivity: (Map<String, Any>) -> Unit,
+            createHistory: (Map<String, Any>) -> Unit,
+        ) {
+            if (safeCount == null) {
+                updateItem(
                     mapOf(
-                        "workspaceId" to workspaceId,
-                        "itemId" to item.id,
-                        "itemName" to labelName.take(80),
-                        "action" to ActivityAction.EDITED.value,
-                        "delta" to roundQty3(variance.coerceIn(-100_000_000.0, 100_000_000.0)),
-                        "resultingQty" to safeCount,
-                        "actorUid" to uid,
-                        "actorName" to actorName,
-                        "createdAt" to FieldValue.serverTimestamp(),
+                        "physicalCountQty" to null,
+                        "goodCountQty" to null,
+                        "damagedCountQty" to null,
+                        "countSessionId" to serverItem.countSessionId.ifBlank { item.countSessionId }.take(128),
+                        "countSessionTitle" to serverItem.countSessionTitle.ifBlank { item.countSessionTitle }.take(80),
+                        "packageSummary" to "",
+                        "locationCounts" to emptyList<Map<String, Any>>(),
+                        "countNotes" to "",
+                        "varianceReason" to "",
+                        "recountRequired" to false,
+                        "recountVerifiedByUid" to "",
+                        "recountVerifiedByName" to "",
+                        "recountVerifiedAt" to null,
+                        "countedByUid" to "",
+                        "countedByName" to "",
+                        "lastCountedAt" to null,
+                        "updatedByUid" to uid,
+                        "updatedByName" to actorName,
+                        "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
-                appendCountHistorySnapshot(
-                    writeBatch = batch,
-                    wsRef = wsRef,
+                return
+            }
+
+            val serverCleanLocations = sanitizeLocationList(serverItem.locationCounts, cleanUom)
+            val mergedLocations = mergeLocationCountsConcurrent(
+                serverLocations = serverCleanLocations,
+                incomingLocations = cleanLocations,
+                initialLocations = cleanInitialLocations,
+                allowFlatFallbackQty = if (cleanLocations.isEmpty() && cleanInitialLocations.isEmpty()) resolvedGood else null,
+                fallbackLocationName = serverItem.location.ifBlank { item.location },
+                fallbackWarehouseId = serverItem.warehouseId.ifBlank { item.warehouseId },
+                fallbackWarehouseName = serverItem.warehouseName.ifBlank { item.warehouseName },
+                fallbackUom = cleanUom,
+                fallbackPackageSummary = packageSummary.trim().take(160),
+            )
+            val workerInitialDamaged = roundQty3((initialDamagedCountQty ?: 0.0).coerceIn(0.0, 100_000_000.0))
+            val incomingDamaged = resolvedDamaged ?: 0.0
+            val workerChangedDamaged = !isZeroQty(incomingDamaged - workerInitialDamaged)
+            val finalDamaged = if (workerChangedDamaged || serverItem.damagedCountQty == null) {
+                incomingDamaged
+            } else {
+                roundQty3(serverItem.damagedCountQty.coerceIn(0.0, 100_000_000.0))
+            }
+            val finalGood = if (mergedLocations.isNotEmpty()) {
+                roundQty3(mergedLocations.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+            } else {
+                resolvedGood ?: 0.0
+            }
+            val finalCount = roundQty3((finalGood + finalDamaged).coerceIn(0.0, 100_000_000.0))
+            val resolvedPkgSummary = when {
+                mergedLocations.any { it.packageSummary.isNotBlank() } -> summarizeLocationPackages(mergedLocations)
+                packageSummary.isNotBlank() -> packageSummary.trim().take(300)
+                batchesForItem.isNotEmpty() &&
+                    isZeroQty(finalCount - roundQty3(batchesForItem.sumOf { it.quantity })) ->
+                    summarizeBatchPackages(batchesForItem)
+                else -> ""
+            }
+            val mergedNotes = if (notes.trim().isNotBlank()) {
+                notes.trim().take(300)
+            } else {
+                serverItem.countNotes.trim().take(300)
+            }
+            val variance = roundQty3(finalCount - serverItem.inStockQty)
+            val hasVariance = !isZeroQty(variance)
+            val cleanReason = if (hasVariance) {
+                varianceReason.trim().ifBlank { serverItem.varianceReason.trim() }.take(80)
+            } else {
+                ""
+            }
+            val recountReq = exceedsTolerancePct(
+                erpClosingQty = serverItem.inStockQty,
+                physicalCountQty = finalCount,
+                tolerancePct = tolerancePct,
+            )
+
+            updateItem(
+                mapOf(
+                    "physicalCountQty" to finalCount,
+                    "goodCountQty" to finalGood,
+                    "damagedCountQty" to finalDamaged,
+                    "countSessionId" to cleanSessionId,
+                    "countSessionTitle" to cleanSessionTitle,
+                    "packageSummary" to resolvedPkgSummary,
+                    "locationCounts" to locationListToFirestoreMaps(mergedLocations),
+                    "countNotes" to mergedNotes,
+                    "varianceReason" to cleanReason,
+                    "recountRequired" to recountReq,
+                    "recountVerifiedByUid" to "",
+                    "recountVerifiedByName" to "",
+                    "recountVerifiedAt" to null,
+                    "countedByUid" to uid,
+                    "countedByName" to actorName,
+                    "lastCountedAt" to FieldValue.serverTimestamp(),
+                    "updatedByUid" to uid,
+                    "updatedByName" to actorName,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+
+            val labelName = if (serverItem.sku.isNotBlank()) {
+                "${serverItem.name.take(50)} [Count]"
+            } else {
+                serverItem.name.take(65)
+            }
+            createActivity(
+                mapOf(
+                    "workspaceId" to workspaceId,
+                    "itemId" to serverItem.id,
+                    "itemName" to labelName.take(80),
+                    "action" to ActivityAction.EDITED.value,
+                    "delta" to roundQty3(variance.coerceIn(-100_000_000.0, 100_000_000.0)),
+                    "resultingQty" to finalCount,
+                    "actorUid" to uid,
+                    "actorName" to actorName,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            createHistory(
+                buildCountHistoryDocumentMap(
                     workspaceId = workspaceId,
-                    item = item,
-                    countedQty = safeCount,
-                    goodCountQty = resolvedGood,
-                    damagedCountQty = resolvedDamaged,
+                    item = serverItem,
+                    countedQty = finalCount,
+                    goodCountQty = finalGood,
+                    damagedCountQty = finalDamaged,
                     sessionId = cleanSessionId,
                     sessionTitle = cleanSessionTitle,
                     batchesForItem = batchesForItem,
-                    locationBreakdown = cleanLocations,
+                    locationBreakdown = mergedLocations,
                     packageSummary = resolvedPkgSummary,
-                    notes = notes,
+                    varianceReason = cleanReason,
+                    recountRequired = recountReq,
+                    notes = mergedNotes,
                     uid = uid,
                     actorName = actorName,
+                ),
+            )
+        }
+
+        return try {
+            db.runTransaction { transaction ->
+                val serverSnap = transaction.get(itemRef)
+                val serverItem = documentToInventoryItem(serverSnap) ?: item
+                val activityRef = wsRef.collection("activity").document()
+                val historyRef = wsRef.collection("countHistory").document()
+                applyCountState(
+                    serverItem = serverItem,
+                    updateItem = { payload -> transaction.update(itemRef, payload) },
+                    createActivity = { activityMap -> transaction.set(activityRef, activityMap) },
+                    createHistory = { historyMap -> transaction.set(historyRef, historyMap) },
                 )
+                Unit
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isOfflineTransactionError(e)) {
+                return try {
+                    val batch = db.batch()
+                    val activityRef = wsRef.collection("activity").document()
+                    val historyRef = wsRef.collection("countHistory").document()
+                    applyCountState(
+                        serverItem = item,
+                        updateItem = { payload -> batch.update(itemRef, payload) },
+                        createActivity = { activityMap -> batch.set(activityRef, activityMap) },
+                        createHistory = { historyMap -> batch.set(historyRef, historyMap) },
+                    )
+                    batch.commit().await()
+                    Result.success(Unit)
+                } catch (offlineErr: CancellationException) {
+                    throw offlineErr
+                } catch (offlineErr: Exception) {
+                    handleFirestoreError(offlineErr, OperationType.UPDATE, itemRef.path)
+                    Result.failure(offlineErr)
+                }
             }
+            handleFirestoreError(e, OperationType.UPDATE, itemRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateItemVarianceReason(
+        workspaceId: String,
+        item: InventoryItem,
+        varianceReason: String,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (item.id.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid item reference."))
+        }
+        val cleanReason = if (item.hasVariance) varianceReason.trim().take(80) else ""
+        val actorName = currentActorName()
+        val itemRef = db.collection("workspaces").document(workspaceId).collection("items").document(item.id)
+        return try {
+            itemRef.update(
+                mapOf(
+                    "varianceReason" to cleanReason,
+                    "updatedByUid" to uid,
+                    "updatedByName" to actorName,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, itemRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyItemRecount(
+        workspaceId: String,
+        item: InventoryItem,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (item.id.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid item reference."))
+        }
+        val actorName = currentActorName()
+        val wsRef = db.collection("workspaces").document(workspaceId)
+        val itemRef = wsRef.collection("items").document(item.id)
+        val activityRef = wsRef.collection("activity").document()
+        return try {
+            val batch = db.batch()
+            batch.update(
+                itemRef,
+                mapOf(
+                    "recountRequired" to false,
+                    "recountVerifiedByUid" to uid,
+                    "recountVerifiedByName" to actorName,
+                    "recountVerifiedAt" to FieldValue.serverTimestamp(),
+                    "updatedByUid" to uid,
+                    "updatedByName" to actorName,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            val labelName = "${item.name.take(48)} [Recount Verified]".take(80)
+            batch.set(
+                activityRef,
+                mapOf(
+                    "workspaceId" to workspaceId,
+                    "itemId" to item.id,
+                    "itemName" to labelName,
+                    "action" to ActivityAction.EDITED.value,
+                    "delta" to roundQty3((item.countVariance ?: 0.0).coerceIn(-100_000_000.0, 100_000_000.0)),
+                    "resultingQty" to roundQty3((item.physicalCountQty ?: 0.0).coerceIn(0.0, 100_000_000.0)),
+                    "actorUid" to uid,
+                    "actorName" to actorName,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                ),
+            )
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, itemRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun bulkConfirmItemsZeroCount(
+        workspaceId: String,
+        sessionId: String,
+        sessionTitle: String,
+        items: List<InventoryItem>,
+    ): Result<Int> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val validItems = items.filter { it.id.isNotBlank() }
+        if (validItems.isEmpty()) return Result.success(0)
+
+        val cleanSessionId = sessionId.trim().take(128)
+        val cleanSessionTitle = sessionTitle.trim().take(80)
+        val actorName = currentActorName()
+        val wsRef = db.collection("workspaces").document(workspaceId)
+        val bulkNote = "Verified zero (0) in Audit Check"
+
+        return try {
+            // 3 Firestore ops per item (item update + activity + countHistory) -> 120 items <= 500 batch limit
+            var confirmedCount = 0
+            validItems.chunked(120).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { item ->
+                    val itemRef = wsRef.collection("items").document(item.id)
+                    val variance = roundQty3(0.0 - item.inStockQty)
+                    val hasVariance = !isZeroQty(variance)
+                    val varianceReason = if (hasVariance) "Other (See Note)" else ""
+
+                    batch.update(
+                        itemRef,
+                        mapOf(
+                            "physicalCountQty" to 0.0,
+                            "goodCountQty" to 0.0,
+                            "damagedCountQty" to 0.0,
+                            "countSessionId" to cleanSessionId,
+                            "countSessionTitle" to cleanSessionTitle,
+                            "packageSummary" to "",
+                            "locationCounts" to emptyList<Map<String, Any>>(),
+                            "countNotes" to bulkNote,
+                            "varianceReason" to varianceReason,
+                            "recountRequired" to false,
+                            "recountVerifiedByUid" to "",
+                            "recountVerifiedByName" to "",
+                            "recountVerifiedAt" to null,
+                            "countedByUid" to uid,
+                            "countedByName" to actorName,
+                            "lastCountedAt" to FieldValue.serverTimestamp(),
+                            "updatedByUid" to uid,
+                            "updatedByName" to actorName,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+
+                    val labelName = if (item.sku.isNotBlank()) {
+                        "${item.name.take(48)} [Zero Confirm]"
+                    } else {
+                        "${item.name.take(52)} [Zero]"
+                    }
+                    batch.set(
+                        wsRef.collection("activity").document(),
+                        mapOf(
+                            "workspaceId" to workspaceId,
+                            "itemId" to item.id,
+                            "itemName" to labelName.take(80),
+                            "action" to ActivityAction.EDITED.value,
+                            "delta" to roundQty3(variance.coerceIn(-100_000_000.0, 100_000_000.0)),
+                            "resultingQty" to 0.0,
+                            "actorUid" to uid,
+                            "actorName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+
+                    batch.set(
+                        wsRef.collection("countHistory").document(),
+                        buildCountHistoryDocumentMap(
+                            workspaceId = workspaceId,
+                            item = item,
+                            countedQty = 0.0,
+                            goodCountQty = 0.0,
+                            damagedCountQty = 0.0,
+                            sessionId = cleanSessionId,
+                            sessionTitle = cleanSessionTitle,
+                            batchesForItem = emptyList(),
+                            locationBreakdown = emptyList(),
+                            packageSummary = "",
+                            varianceReason = varianceReason,
+                            recountRequired = false,
+                            notes = bulkNote,
+                            uid = uid,
+                            actorName = actorName,
+                        ),
+                    )
+                }
+                try {
+                    batch.commit().await()
+                    confirmedCount += chunk.size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (confirmedCount > 0) {
+                        throw IllegalStateException(
+                            "Confirmed $confirmedCount of ${validItems.size} item(s) as zero before error: ${e.localizedMessage ?: "Write failed"}",
+                            e,
+                        )
+                    }
+                    throw e
+                }
+            }
+            Result.success(validItems.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "workspaces/$workspaceId/items")
             Result.failure(e)
         }
     }
@@ -1682,6 +3232,59 @@ class InventoryRepository(
 
     // --- Chemical / Lot / Expiry Batch CRUD ---
 
+    private suspend fun fetchKnownBatchIdsForItem(
+        wsRef: com.google.firebase.firestore.DocumentReference,
+        itemId: String,
+        localExisting: List<StockBatch>,
+        extraIds: List<String> = emptyList(),
+    ): List<String> {
+        val ids = linkedSetOf<String>()
+        extraIds.forEach { if (it.isNotBlank()) ids.add(it) }
+        localExisting.forEach { if (it.id.isNotBlank()) ids.add(it.id) }
+        if (itemId.isNotBlank()) {
+            try {
+                wsRef.collection("batches")
+                    .whereEqualTo("itemId", itemId)
+                    .get()
+                    .await()
+                    .documents
+                    .forEach { doc -> if (doc.id.isNotBlank()) ids.add(doc.id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("InventoryRepository", "Could not fetch existing batches for item $itemId", e)
+            }
+        }
+        return ids.toList()
+    }
+
+    private suspend fun fetchKnownBatchIdsForItems(
+        wsRef: com.google.firebase.firestore.DocumentReference,
+        itemIds: Set<String>,
+        localExisting: List<StockBatch>,
+    ): List<String> {
+        val ids = linkedSetOf<String>()
+        localExisting.forEach { if (it.itemId in itemIds && it.id.isNotBlank()) ids.add(it.id) }
+        val validItemIds = itemIds.filter { it.isNotBlank() }
+        if (validItemIds.isNotEmpty()) {
+            validItemIds.chunked(10).forEach { idChunk ->
+                try {
+                    wsRef.collection("batches")
+                        .whereIn("itemId", idChunk)
+                        .get()
+                        .await()
+                        .documents
+                        .forEach { doc -> if (doc.id.isNotBlank()) ids.add(doc.id) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("InventoryRepository", "Could not fetch existing batches for ${idChunk.size} items", e)
+                }
+            }
+        }
+        return ids.toList()
+    }
+
     suspend fun addBatch(
         workspaceId: String,
         item: InventoryItem,
@@ -1699,6 +3302,7 @@ class InventoryRepository(
         syncItemPhysicalCount: Boolean = false,
         sessionId: String = "",
         sessionTitle: String = "",
+        tolerancePct: Double = Workspace.DEFAULT_VARIANCE_TOLERANCE_PCT,
     ): Result<String> {
         val uid = try {
             requireUserId()
@@ -1725,97 +3329,212 @@ class InventoryRepository(
         val cleanSessionId = sessionId.trim().take(128)
         val cleanSessionTitle = sessionTitle.trim().take(80)
 
-        return try {
-            val writeBatch = db.batch()
-            writeBatch.set(
-                lotRef,
-                mapOf(
-                    "workspaceId" to workspaceId,
-                    "itemId" to item.id,
-                    "itemName" to item.name.trim().take(80),
-                    "sku" to item.sku.trim().uppercase().take(32),
-                    "warehouseId" to resolvedWarehouseId,
-                    "warehouseName" to resolvedWarehouseName,
-                    "batchNumber" to cleanBatchNo,
-                    "receivedDate" to cleanReceived,
-                    "manufactureDate" to cleanMfg,
-                    "expiryDate" to cleanExpiry,
-                    "quantity" to safeQty,
-                    "uom" to cleanUom,
-                    "packageSummary" to cleanPkgSummary,
-                    "notes" to notes.trim().take(300),
-                    "updatedByUid" to uid,
-                    "updatedByName" to actorName,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            )
-            if (syncItemPhysicalCount && item.id.isNotBlank()) {
-                val addedLot = StockBatch(
-                    id = lotRef.id,
-                    workspaceId = workspaceId,
-                    itemId = item.id,
-                    itemName = item.name.trim().take(80),
-                    sku = item.sku.trim().uppercase().take(32),
-                    warehouseId = resolvedWarehouseId,
-                    warehouseName = resolvedWarehouseName,
-                    batchNumber = cleanBatchNo,
-                    receivedDate = cleanReceived,
-                    manufactureDate = cleanMfg,
-                    expiryDate = cleanExpiry,
-                    quantity = safeQty,
-                    uom = cleanUom,
-                    packageSummary = cleanPkgSummary,
-                    notes = notes.trim().take(300),
-                )
-                val resultingBatches = existingBatchesForItem + addedLot
-                val totalCount = roundQty3(resultingBatches.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
-                val preservedDamaged = roundQty3((item.damagedCountQty ?: 0.0).coerceIn(0.0, totalCount))
-                val derivedGood = roundQty3((totalCount - preservedDamaged).coerceAtLeast(0.0))
-                val batchPkgSummary = summarizeBatchPackages(resultingBatches)
-                writeBatch.update(
-                    wsRef.collection("items").document(item.id),
-                    mapOf(
-                        "physicalCountQty" to totalCount,
-                        "goodCountQty" to derivedGood,
-                        "damagedCountQty" to preservedDamaged,
-                        "countSessionId" to cleanSessionId,
-                        "countSessionTitle" to cleanSessionTitle,
-                        "packageSummary" to batchPkgSummary,
-                        "countedByUid" to uid,
-                        "countedByName" to actorName,
-                        "lastCountedAt" to FieldValue.serverTimestamp(),
-                        "updatedByUid" to uid,
-                        "updatedByName" to actorName,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-                appendCountHistorySnapshot(
-                    writeBatch = writeBatch,
-                    wsRef = wsRef,
-                    workspaceId = workspaceId,
-                    item = item,
-                    countedQty = totalCount,
-                    goodCountQty = derivedGood,
-                    damagedCountQty = preservedDamaged,
-                    sessionId = cleanSessionId,
-                    sessionTitle = cleanSessionTitle,
-                    batchesForItem = resultingBatches,
-                    locationBreakdown = item.locationCounts,
-                    packageSummary = batchPkgSummary,
-                    notes = "Auto-summed after adding lot $cleanBatchNo",
-                    uid = uid,
-                    actorName = actorName,
-                )
+        val lotDocMap = mapOf(
+            "workspaceId" to workspaceId,
+            "itemId" to item.id,
+            "itemName" to item.name.trim().take(80),
+            "sku" to item.sku.trim().uppercase().take(32),
+            "warehouseId" to resolvedWarehouseId,
+            "warehouseName" to resolvedWarehouseName,
+            "batchNumber" to cleanBatchNo,
+            "receivedDate" to cleanReceived,
+            "manufactureDate" to cleanMfg,
+            "expiryDate" to cleanExpiry,
+            "quantity" to safeQty,
+            "uom" to cleanUom,
+            "packageSummary" to cleanPkgSummary,
+            "notes" to notes.trim().take(300),
+            "updatedByUid" to uid,
+            "updatedByName" to actorName,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        val addedLot = StockBatch(
+            id = lotRef.id,
+            workspaceId = workspaceId,
+            itemId = item.id,
+            itemName = item.name.trim().take(80),
+            sku = item.sku.trim().uppercase().take(32),
+            warehouseId = resolvedWarehouseId,
+            warehouseName = resolvedWarehouseName,
+            batchNumber = cleanBatchNo,
+            receivedDate = cleanReceived,
+            manufactureDate = cleanMfg,
+            expiryDate = cleanExpiry,
+            quantity = safeQty,
+            uom = cleanUom,
+            packageSummary = cleanPkgSummary,
+            notes = notes.trim().take(300),
+        )
+
+        if (!syncItemPhysicalCount || item.id.isBlank()) {
+            return try {
+                lotRef.set(lotDocMap).await()
+                Result.success(lotRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, lotRef.path)
+                Result.failure(e)
             }
-            writeBatch.commit().await()
-            Result.success(lotRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, lotRef.path)
-            Result.failure(e)
         }
+
+        val itemRef = wsRef.collection("items").document(item.id)
+        var expectedUpdatedAt = item.updatedAt
+
+        for (attempt in 0..2) {
+            val knownBatchIds = fetchKnownBatchIdsForItem(
+                wsRef = wsRef,
+                itemId = item.id,
+                localExisting = existingBatchesForItem,
+            )
+            try {
+                db.runTransaction { transaction ->
+                    val itemSnap = transaction.get(itemRef)
+                    val serverItem = documentToInventoryItem(itemSnap) ?: item
+                    val serverBatches = knownBatchIds.mapNotNull { bId ->
+                        documentToStockBatch(transaction.get(wsRef.collection("batches").document(bId)))
+                    }
+                    val serverBatchSum = roundQty3(serverBatches.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                    val serverPhysical = serverItem.physicalCountQty
+                    if (attempt < 2 &&
+                        serverItem.updatedAt != expectedUpdatedAt &&
+                        serverItem.updatedByUid != uid &&
+                        serverPhysical != null &&
+                        !isZeroQty(serverBatchSum - serverPhysical)
+                    ) {
+                        expectedUpdatedAt = serverItem.updatedAt
+                        throw ConcurrentBatchRetryException()
+                    }
+
+                    val resultingBatches = serverBatches.filter { it.id != lotRef.id } + addedLot
+                    val totalCount = roundQty3(resultingBatches.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                    val preservedDamaged = roundQty3((serverItem.damagedCountQty ?: 0.0).coerceIn(0.0, totalCount))
+                    val derivedGood = roundQty3((totalCount - preservedDamaged).coerceAtLeast(0.0))
+                    val batchPkgSummary = summarizeBatchPackages(resultingBatches)
+                    val variance = roundQty3(totalCount - serverItem.inStockQty)
+                    val keptReason = if (!isZeroQty(variance)) serverItem.varianceReason.trim().take(80) else ""
+                    val recountReq = exceedsTolerancePct(serverItem.inStockQty, totalCount, tolerancePct)
+                    val historyRef = wsRef.collection("countHistory").document()
+
+                    transaction.set(lotRef, lotDocMap)
+                    transaction.update(
+                        itemRef,
+                        mapOf(
+                            "physicalCountQty" to totalCount,
+                            "goodCountQty" to derivedGood,
+                            "damagedCountQty" to preservedDamaged,
+                            "countSessionId" to cleanSessionId,
+                            "countSessionTitle" to cleanSessionTitle,
+                            "packageSummary" to batchPkgSummary,
+                            "varianceReason" to keptReason,
+                            "recountRequired" to recountReq,
+                            "recountVerifiedByUid" to "",
+                            "recountVerifiedByName" to "",
+                            "recountVerifiedAt" to null,
+                            "countedByUid" to uid,
+                            "countedByName" to actorName,
+                            "lastCountedAt" to FieldValue.serverTimestamp(),
+                            "updatedByUid" to uid,
+                            "updatedByName" to actorName,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    transaction.set(
+                        historyRef,
+                        buildCountHistoryDocumentMap(
+                            workspaceId = workspaceId,
+                            item = serverItem,
+                            countedQty = totalCount,
+                            goodCountQty = derivedGood,
+                            damagedCountQty = preservedDamaged,
+                            sessionId = cleanSessionId,
+                            sessionTitle = cleanSessionTitle,
+                            batchesForItem = resultingBatches,
+                            locationBreakdown = serverItem.locationCounts,
+                            packageSummary = batchPkgSummary,
+                            varianceReason = keptReason,
+                            recountRequired = recountReq,
+                            notes = "Auto-summed after adding lot $cleanBatchNo",
+                            uid = uid,
+                            actorName = actorName,
+                        ),
+                    )
+                    Unit
+                }.await()
+                return Result.success(lotRef.id)
+            } catch (_: ConcurrentBatchRetryException) {
+                continue
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isOfflineTransactionError(e)) {
+                    return try {
+                        val resultingBatches = existingBatchesForItem.filter { it.id != lotRef.id } + addedLot
+                        val totalCount = roundQty3(resultingBatches.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                        val preservedDamaged = roundQty3((item.damagedCountQty ?: 0.0).coerceIn(0.0, totalCount))
+                        val derivedGood = roundQty3((totalCount - preservedDamaged).coerceAtLeast(0.0))
+                        val batchPkgSummary = summarizeBatchPackages(resultingBatches)
+                        val variance = roundQty3(totalCount - item.inStockQty)
+                        val keptReason = if (!isZeroQty(variance)) item.varianceReason.trim().take(80) else ""
+                        val recountReq = exceedsTolerancePct(item.inStockQty, totalCount, tolerancePct)
+                        val writeBatch = db.batch()
+                        writeBatch.set(lotRef, lotDocMap)
+                        writeBatch.update(
+                            itemRef,
+                            mapOf(
+                                "physicalCountQty" to totalCount,
+                                "goodCountQty" to derivedGood,
+                                "damagedCountQty" to preservedDamaged,
+                                "countSessionId" to cleanSessionId,
+                                "countSessionTitle" to cleanSessionTitle,
+                                "packageSummary" to batchPkgSummary,
+                                "varianceReason" to keptReason,
+                                "recountRequired" to recountReq,
+                                "recountVerifiedByUid" to "",
+                                "recountVerifiedByName" to "",
+                                "recountVerifiedAt" to null,
+                                "countedByUid" to uid,
+                                "countedByName" to actorName,
+                                "lastCountedAt" to FieldValue.serverTimestamp(),
+                                "updatedByUid" to uid,
+                                "updatedByName" to actorName,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                        appendCountHistorySnapshot(
+                            writeBatch = writeBatch,
+                            wsRef = wsRef,
+                            workspaceId = workspaceId,
+                            item = item,
+                            countedQty = totalCount,
+                            goodCountQty = derivedGood,
+                            damagedCountQty = preservedDamaged,
+                            sessionId = cleanSessionId,
+                            sessionTitle = cleanSessionTitle,
+                            batchesForItem = resultingBatches,
+                            locationBreakdown = item.locationCounts,
+                            packageSummary = batchPkgSummary,
+                            varianceReason = keptReason,
+                            recountRequired = recountReq,
+                            notes = "Auto-summed after adding lot $cleanBatchNo",
+                            uid = uid,
+                            actorName = actorName,
+                        )
+                        writeBatch.commit().await()
+                        return Result.success(lotRef.id)
+                    } catch (offlineErr: CancellationException) {
+                        throw offlineErr
+                    } catch (offlineErr: Exception) {
+                        handleFirestoreError(offlineErr, OperationType.CREATE, lotRef.path)
+                        return Result.failure(offlineErr)
+                    }
+                }
+                handleFirestoreError(e, OperationType.CREATE, lotRef.path)
+                return Result.failure(e)
+            }
+        }
+        return Result.failure(IllegalStateException("Concurrent update conflict while adding batch. Please retry."))
     }
 
     suspend fun updateBatch(
@@ -1825,6 +3544,7 @@ class InventoryRepository(
         item: InventoryItem? = null,
         sessionId: String = "",
         sessionTitle: String = "",
+        tolerancePct: Double = Workspace.DEFAULT_VARIANCE_TOLERANCE_PCT,
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -1849,97 +3569,206 @@ class InventoryRepository(
         val cleanSessionId = sessionId.trim().take(128)
         val cleanSessionTitle = sessionTitle.trim().take(80)
 
-        return try {
-            val resolvedItem = if (syncItemPhysicalCount && batch.itemId.isNotBlank()) {
-                item ?: runCatching {
-                    documentToInventoryItem(
-                        wsRef.collection("items").document(batch.itemId).get().await(),
-                    )
-                }.getOrNull()
-            } else {
-                null
-            }
+        val lotUpdateMap = mapOf(
+            "itemName" to batch.itemName.trim().take(80),
+            "sku" to batch.sku.trim().uppercase().take(32),
+            "warehouseId" to batch.warehouseId.trim().take(128),
+            "warehouseName" to batch.warehouseName.trim().take(60),
+            "batchNumber" to cleanBatchNo,
+            "receivedDate" to cleanReceived,
+            "manufactureDate" to cleanMfg,
+            "expiryDate" to cleanExpiry,
+            "quantity" to safeQty,
+            "uom" to batch.uom.trim().ifBlank { "pcs" }.take(24),
+            "packageSummary" to cleanPkgSummary,
+            "notes" to batch.notes.trim().take(300),
+            "updatedByUid" to uid,
+            "updatedByName" to actorName,
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        val updatedLot = batch.copy(
+            batchNumber = cleanBatchNo,
+            receivedDate = cleanReceived,
+            manufactureDate = cleanMfg,
+            expiryDate = cleanExpiry,
+            quantity = safeQty,
+            packageSummary = cleanPkgSummary,
+        )
 
-            val writeBatch = db.batch()
-            writeBatch.update(
-                lotRef,
-                mapOf(
-                    "itemName" to batch.itemName.trim().take(80),
-                    "sku" to batch.sku.trim().uppercase().take(32),
-                    "warehouseId" to batch.warehouseId.trim().take(128),
-                    "warehouseName" to batch.warehouseName.trim().take(60),
-                    "batchNumber" to cleanBatchNo,
-                    "receivedDate" to cleanReceived,
-                    "manufactureDate" to cleanMfg,
-                    "expiryDate" to cleanExpiry,
-                    "quantity" to safeQty,
-                    "uom" to batch.uom.trim().ifBlank { "pcs" }.take(24),
-                    "packageSummary" to cleanPkgSummary,
-                    "notes" to batch.notes.trim().take(300),
-                    "updatedByUid" to uid,
-                    "updatedByName" to actorName,
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            )
-            if (syncItemPhysicalCount && batch.itemId.isNotBlank()) {
-                val updatedLot = batch.copy(
-                    batchNumber = cleanBatchNo,
-                    receivedDate = cleanReceived,
-                    manufactureDate = cleanMfg,
-                    expiryDate = cleanExpiry,
-                    quantity = safeQty,
-                    packageSummary = cleanPkgSummary,
-                )
-                val resultingBatches = existingBatchesForItem.filter { it.id != batch.id } + updatedLot
-                val totalCount = roundQty3(resultingBatches.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
-                val preservedDamaged = roundQty3((resolvedItem?.damagedCountQty ?: 0.0).coerceIn(0.0, totalCount))
-                val derivedGood = roundQty3((totalCount - preservedDamaged).coerceAtLeast(0.0))
-                val batchPkgSummary = summarizeBatchPackages(resultingBatches)
-                writeBatch.update(
-                    wsRef.collection("items").document(batch.itemId),
-                    mapOf(
-                        "physicalCountQty" to totalCount,
-                        "goodCountQty" to derivedGood,
-                        "damagedCountQty" to preservedDamaged,
-                        "countSessionId" to cleanSessionId,
-                        "countSessionTitle" to cleanSessionTitle,
-                        "packageSummary" to batchPkgSummary,
-                        "countedByUid" to uid,
-                        "countedByName" to actorName,
-                        "lastCountedAt" to FieldValue.serverTimestamp(),
-                        "updatedByUid" to uid,
-                        "updatedByName" to actorName,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-                if (resolvedItem != null) {
-                    appendCountHistorySnapshot(
-                        writeBatch = writeBatch,
-                        wsRef = wsRef,
-                        workspaceId = batch.workspaceId,
-                        item = resolvedItem,
-                        countedQty = totalCount,
-                        goodCountQty = derivedGood,
-                        damagedCountQty = preservedDamaged,
-                        sessionId = cleanSessionId,
-                        sessionTitle = cleanSessionTitle,
-                        batchesForItem = resultingBatches,
-                        locationBreakdown = resolvedItem.locationCounts,
-                        packageSummary = batchPkgSummary,
-                        notes = "Auto-summed after updating lot $cleanBatchNo",
-                        uid = uid,
-                        actorName = actorName,
-                    )
-                }
+        if (!syncItemPhysicalCount || batch.itemId.isBlank()) {
+            return try {
+                lotRef.update(lotUpdateMap).await()
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, lotRef.path)
+                Result.failure(e)
             }
-            writeBatch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, lotRef.path)
-            Result.failure(e)
         }
+
+        val itemRef = wsRef.collection("items").document(batch.itemId)
+        var expectedUpdatedAt = item?.updatedAt
+
+        for (attempt in 0..2) {
+            val knownBatchIds = fetchKnownBatchIdsForItem(
+                wsRef = wsRef,
+                itemId = batch.itemId,
+                localExisting = existingBatchesForItem,
+                extraIds = listOf(batch.id),
+            )
+            try {
+                db.runTransaction { transaction ->
+                    val itemSnap = transaction.get(itemRef)
+                    val serverItem = documentToInventoryItem(itemSnap) ?: item
+                    val serverBatches = knownBatchIds.mapNotNull { bId ->
+                        documentToStockBatch(transaction.get(wsRef.collection("batches").document(bId)))
+                    }
+                    val serverBatchSum = roundQty3(serverBatches.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                    val serverPhysical = serverItem?.physicalCountQty
+                    if (attempt < 2 &&
+                        serverItem != null &&
+                        (expectedUpdatedAt == null || (serverItem.updatedAt != expectedUpdatedAt && serverItem.updatedByUid != uid)) &&
+                        serverPhysical != null &&
+                        serverItem.locationCounts.isEmpty() &&
+                        !isZeroQty(serverBatchSum - serverPhysical)
+                    ) {
+                        expectedUpdatedAt = serverItem.updatedAt
+                        throw ConcurrentBatchRetryException()
+                    }
+
+                    val resultingBatches = serverBatches.filter { it.id != batch.id } + updatedLot
+                    val totalCount = roundQty3(resultingBatches.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                    val preservedDamaged = roundQty3((serverItem?.damagedCountQty ?: 0.0).coerceIn(0.0, totalCount))
+                    val derivedGood = roundQty3((totalCount - preservedDamaged).coerceAtLeast(0.0))
+                    val batchPkgSummary = summarizeBatchPackages(resultingBatches)
+                    val variance = serverItem?.let { roundQty3(totalCount - it.inStockQty) } ?: 0.0
+                    val keptReason = if (serverItem != null && !isZeroQty(variance)) serverItem.varianceReason.trim().take(80) else ""
+                    val recountReq = serverItem?.let { exceedsTolerancePct(it.inStockQty, totalCount, tolerancePct) } ?: false
+                    val historyRef = wsRef.collection("countHistory").document()
+
+                    transaction.update(lotRef, lotUpdateMap)
+                    transaction.update(
+                        itemRef,
+                        mapOf(
+                            "physicalCountQty" to totalCount,
+                            "goodCountQty" to derivedGood,
+                            "damagedCountQty" to preservedDamaged,
+                            "countSessionId" to cleanSessionId,
+                            "countSessionTitle" to cleanSessionTitle,
+                            "packageSummary" to batchPkgSummary,
+                            "varianceReason" to keptReason,
+                            "recountRequired" to recountReq,
+                            "recountVerifiedByUid" to "",
+                            "recountVerifiedByName" to "",
+                            "recountVerifiedAt" to null,
+                            "countedByUid" to uid,
+                            "countedByName" to actorName,
+                            "lastCountedAt" to FieldValue.serverTimestamp(),
+                            "updatedByUid" to uid,
+                            "updatedByName" to actorName,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    if (serverItem != null) {
+                        transaction.set(
+                            historyRef,
+                            buildCountHistoryDocumentMap(
+                                workspaceId = batch.workspaceId,
+                                item = serverItem,
+                                countedQty = totalCount,
+                                goodCountQty = derivedGood,
+                                damagedCountQty = preservedDamaged,
+                                sessionId = cleanSessionId,
+                                sessionTitle = cleanSessionTitle,
+                                batchesForItem = resultingBatches,
+                                locationBreakdown = serverItem.locationCounts,
+                                packageSummary = batchPkgSummary,
+                                varianceReason = keptReason,
+                                recountRequired = recountReq,
+                                notes = "Auto-summed after updating lot $cleanBatchNo",
+                                uid = uid,
+                                actorName = actorName,
+                            ),
+                        )
+                    }
+                    Unit
+                }.await()
+                return Result.success(Unit)
+            } catch (_: ConcurrentBatchRetryException) {
+                continue
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isOfflineTransactionError(e)) {
+                    return try {
+                        val resultingBatches = existingBatchesForItem.filter { it.id != batch.id } + updatedLot
+                        val totalCount = roundQty3(resultingBatches.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                        val preservedDamaged = roundQty3((item?.damagedCountQty ?: 0.0).coerceIn(0.0, totalCount))
+                        val derivedGood = roundQty3((totalCount - preservedDamaged).coerceAtLeast(0.0))
+                        val batchPkgSummary = summarizeBatchPackages(resultingBatches)
+                        val variance = item?.let { roundQty3(totalCount - it.inStockQty) } ?: 0.0
+                        val keptReason = if (item != null && !isZeroQty(variance)) item.varianceReason.trim().take(80) else ""
+                        val recountReq = item?.let { exceedsTolerancePct(it.inStockQty, totalCount, tolerancePct) } ?: false
+                        val writeBatch = db.batch()
+                        writeBatch.update(lotRef, lotUpdateMap)
+                        writeBatch.update(
+                            itemRef,
+                            mapOf(
+                                "physicalCountQty" to totalCount,
+                                "goodCountQty" to derivedGood,
+                                "damagedCountQty" to preservedDamaged,
+                                "countSessionId" to cleanSessionId,
+                                "countSessionTitle" to cleanSessionTitle,
+                                "packageSummary" to batchPkgSummary,
+                                "varianceReason" to keptReason,
+                                "recountRequired" to recountReq,
+                                "recountVerifiedByUid" to "",
+                                "recountVerifiedByName" to "",
+                                "recountVerifiedAt" to null,
+                                "countedByUid" to uid,
+                                "countedByName" to actorName,
+                                "lastCountedAt" to FieldValue.serverTimestamp(),
+                                "updatedByUid" to uid,
+                                "updatedByName" to actorName,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                        if (item != null) {
+                            appendCountHistorySnapshot(
+                                writeBatch = writeBatch,
+                                wsRef = wsRef,
+                                workspaceId = batch.workspaceId,
+                                item = item,
+                                countedQty = totalCount,
+                                goodCountQty = derivedGood,
+                                damagedCountQty = preservedDamaged,
+                                sessionId = cleanSessionId,
+                                sessionTitle = cleanSessionTitle,
+                                batchesForItem = resultingBatches,
+                                locationBreakdown = item.locationCounts,
+                                packageSummary = batchPkgSummary,
+                                varianceReason = keptReason,
+                                recountRequired = recountReq,
+                                notes = "Auto-summed after updating lot $cleanBatchNo",
+                                uid = uid,
+                                actorName = actorName,
+                            )
+                        }
+                        writeBatch.commit().await()
+                        return Result.success(Unit)
+                    } catch (offlineErr: CancellationException) {
+                        throw offlineErr
+                    } catch (offlineErr: Exception) {
+                        handleFirestoreError(offlineErr, OperationType.UPDATE, lotRef.path)
+                        return Result.failure(offlineErr)
+                    }
+                }
+                handleFirestoreError(e, OperationType.UPDATE, lotRef.path)
+                return Result.failure(e)
+            }
+        }
+        return Result.failure(IllegalStateException("Concurrent update conflict while updating batch. Please retry."))
     }
 
     suspend fun deleteBatch(
@@ -1950,6 +3779,7 @@ class InventoryRepository(
         item: InventoryItem? = null,
         sessionId: String = "",
         sessionTitle: String = "",
+        tolerancePct: Double = Workspace.DEFAULT_VARIANCE_TOLERANCE_PCT,
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -1961,83 +3791,223 @@ class InventoryRepository(
         val lotRef = wsRef.collection("batches").document(batch.id)
         val cleanSessionId = sessionId.trim().take(128)
         val cleanSessionTitle = sessionTitle.trim().take(80)
-        return try {
-            val resolvedItem = if (syncItemPhysicalCount && batch.itemId.isNotBlank()) {
-                item ?: runCatching {
-                    documentToInventoryItem(
-                        wsRef.collection("items").document(batch.itemId).get().await(),
-                    )
-                }.getOrNull()
-            } else {
-                null
-            }
 
-            val writeBatch = db.batch()
-            writeBatch.delete(lotRef)
-            if (syncItemPhysicalCount && batch.itemId.isNotBlank()) {
-                val remaining = existingBatchesForItem.filter { it.id != batch.id }
-                val locationFallback = resolvedItem?.locationCounts.orEmpty()
-                val newCount: Double? = when {
-                    remaining.isNotEmpty() -> roundQty3(remaining.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
-                    locationFallback.isNotEmpty() -> roundQty3(locationFallback.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
-                    else -> null
-                }
-                val newDamaged: Double? = newCount?.let {
-                    roundQty3((resolvedItem?.damagedCountQty ?: 0.0).coerceIn(0.0, it))
-                }
-                val newGood: Double? = newCount?.let {
-                    roundQty3((it - (newDamaged ?: 0.0)).coerceAtLeast(0.0))
-                }
-                val resultingPkgSummary = when {
-                    remaining.isNotEmpty() -> summarizeBatchPackages(remaining)
-                    locationFallback.isNotEmpty() -> summarizeLocationPackages(locationFallback)
-                    else -> ""
-                }
-                writeBatch.update(
-                    wsRef.collection("items").document(batch.itemId),
-                    mapOf(
-                        "physicalCountQty" to newCount,
-                        "goodCountQty" to newGood,
-                        "damagedCountQty" to newDamaged,
-                        "countSessionId" to cleanSessionId,
-                        "countSessionTitle" to cleanSessionTitle,
-                        "packageSummary" to resultingPkgSummary,
-                        "countedByUid" to if (newCount != null) uid else "",
-                        "countedByName" to if (newCount != null) actorName else "",
-                        "lastCountedAt" to if (newCount != null) FieldValue.serverTimestamp() else null,
-                        "updatedByUid" to uid,
-                        "updatedByName" to actorName,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-                if (newCount != null && resolvedItem != null) {
-                    appendCountHistorySnapshot(
-                        writeBatch = writeBatch,
-                        wsRef = wsRef,
-                        workspaceId = workspaceId,
-                        item = resolvedItem,
-                        countedQty = newCount,
-                        goodCountQty = newGood,
-                        damagedCountQty = newDamaged,
-                        sessionId = cleanSessionId,
-                        sessionTitle = cleanSessionTitle,
-                        batchesForItem = remaining,
-                        locationBreakdown = locationFallback,
-                        packageSummary = resultingPkgSummary,
-                        notes = "Auto-summed after removing lot ${batch.batchNumber}",
-                        uid = uid,
-                        actorName = actorName,
-                    )
-                }
+        if (!syncItemPhysicalCount || batch.itemId.isBlank()) {
+            return try {
+                lotRef.delete().await()
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.DELETE, lotRef.path)
+                Result.failure(e)
             }
-            writeBatch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, lotRef.path)
-            Result.failure(e)
         }
+
+        val itemRef = wsRef.collection("items").document(batch.itemId)
+        var expectedUpdatedAt = item?.updatedAt
+
+        for (attempt in 0..2) {
+            val knownBatchIds = fetchKnownBatchIdsForItem(
+                wsRef = wsRef,
+                itemId = batch.itemId,
+                localExisting = existingBatchesForItem,
+                extraIds = listOf(batch.id),
+            )
+            try {
+                db.runTransaction { transaction ->
+                    val itemSnap = transaction.get(itemRef)
+                    val serverItem = documentToInventoryItem(itemSnap) ?: item
+                    val serverBatches = knownBatchIds.mapNotNull { bId ->
+                        documentToStockBatch(transaction.get(wsRef.collection("batches").document(bId)))
+                    }
+                    val serverBatchSum = roundQty3(serverBatches.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                    val serverPhysical = serverItem?.physicalCountQty
+                    if (attempt < 2 &&
+                        serverItem != null &&
+                        (expectedUpdatedAt == null || (serverItem.updatedAt != expectedUpdatedAt && serverItem.updatedByUid != uid)) &&
+                        serverPhysical != null &&
+                        serverItem.locationCounts.isEmpty() &&
+                        !isZeroQty(serverBatchSum - serverPhysical)
+                    ) {
+                        expectedUpdatedAt = serverItem.updatedAt
+                        throw ConcurrentBatchRetryException()
+                    }
+
+                    val remaining = serverBatches.filter { it.id != batch.id }
+                    val locationFallback = serverItem?.locationCounts.orEmpty()
+                    val newCount: Double? = when {
+                        remaining.isNotEmpty() -> roundQty3(remaining.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                        locationFallback.isNotEmpty() -> roundQty3(locationFallback.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                        else -> null
+                    }
+                    val newDamaged: Double? = newCount?.let {
+                        roundQty3((serverItem?.damagedCountQty ?: 0.0).coerceIn(0.0, it))
+                    }
+                    val newGood: Double? = newCount?.let {
+                        roundQty3((it - (newDamaged ?: 0.0)).coerceAtLeast(0.0))
+                    }
+                    val resultingPkgSummary = when {
+                        remaining.isNotEmpty() -> summarizeBatchPackages(remaining)
+                        locationFallback.isNotEmpty() -> summarizeLocationPackages(locationFallback)
+                        else -> ""
+                    }
+                    val variance = if (newCount != null && serverItem != null) roundQty3(newCount - serverItem.inStockQty) else 0.0
+                    val keptReason = if (newCount != null && serverItem != null && !isZeroQty(variance)) {
+                        serverItem.varianceReason.trim().take(80)
+                    } else {
+                        ""
+                    }
+                    val recountReq = if (newCount != null && serverItem != null) {
+                        exceedsTolerancePct(serverItem.inStockQty, newCount, tolerancePct)
+                    } else {
+                        false
+                    }
+                    val historyRef = wsRef.collection("countHistory").document()
+
+                    transaction.delete(lotRef)
+                    transaction.update(
+                        itemRef,
+                        mapOf(
+                            "physicalCountQty" to newCount,
+                            "goodCountQty" to newGood,
+                            "damagedCountQty" to newDamaged,
+                            "countSessionId" to cleanSessionId,
+                            "countSessionTitle" to cleanSessionTitle,
+                            "packageSummary" to resultingPkgSummary,
+                            "varianceReason" to keptReason,
+                            "recountRequired" to recountReq,
+                            "recountVerifiedByUid" to "",
+                            "recountVerifiedByName" to "",
+                            "recountVerifiedAt" to null,
+                            "countedByUid" to if (newCount != null) uid else "",
+                            "countedByName" to if (newCount != null) actorName else "",
+                            "lastCountedAt" to if (newCount != null) FieldValue.serverTimestamp() else null,
+                            "updatedByUid" to uid,
+                            "updatedByName" to actorName,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    if (newCount != null && serverItem != null) {
+                        transaction.set(
+                            historyRef,
+                            buildCountHistoryDocumentMap(
+                                workspaceId = workspaceId,
+                                item = serverItem,
+                                countedQty = newCount,
+                                goodCountQty = newGood,
+                                damagedCountQty = newDamaged,
+                                sessionId = cleanSessionId,
+                                sessionTitle = cleanSessionTitle,
+                                batchesForItem = remaining,
+                                locationBreakdown = locationFallback,
+                                packageSummary = resultingPkgSummary,
+                                varianceReason = keptReason,
+                                recountRequired = recountReq,
+                                notes = "Auto-summed after removing lot ${batch.batchNumber}",
+                                uid = uid,
+                                actorName = actorName,
+                            ),
+                        )
+                    }
+                    Unit
+                }.await()
+                return Result.success(Unit)
+            } catch (_: ConcurrentBatchRetryException) {
+                continue
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isOfflineTransactionError(e)) {
+                    return try {
+                        val remaining = existingBatchesForItem.filter { it.id != batch.id }
+                        val locationFallback = item?.locationCounts.orEmpty()
+                        val newCount: Double? = when {
+                            remaining.isNotEmpty() -> roundQty3(remaining.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                            locationFallback.isNotEmpty() -> roundQty3(locationFallback.sumOf { it.quantity }.coerceIn(0.0, 100_000_000.0))
+                            else -> null
+                        }
+                        val newDamaged: Double? = newCount?.let {
+                            roundQty3((item?.damagedCountQty ?: 0.0).coerceIn(0.0, it))
+                        }
+                        val newGood: Double? = newCount?.let {
+                            roundQty3((it - (newDamaged ?: 0.0)).coerceAtLeast(0.0))
+                        }
+                        val resultingPkgSummary = when {
+                            remaining.isNotEmpty() -> summarizeBatchPackages(remaining)
+                            locationFallback.isNotEmpty() -> summarizeLocationPackages(locationFallback)
+                            else -> ""
+                        }
+                        val variance = if (newCount != null && item != null) roundQty3(newCount - item.inStockQty) else 0.0
+                        val keptReason = if (newCount != null && item != null && !isZeroQty(variance)) {
+                            item.varianceReason.trim().take(80)
+                        } else {
+                            ""
+                        }
+                        val recountReq = if (newCount != null && item != null) {
+                            exceedsTolerancePct(item.inStockQty, newCount, tolerancePct)
+                        } else {
+                            false
+                        }
+                        val writeBatch = db.batch()
+                        writeBatch.delete(lotRef)
+                        writeBatch.update(
+                            itemRef,
+                            mapOf(
+                                "physicalCountQty" to newCount,
+                                "goodCountQty" to newGood,
+                                "damagedCountQty" to newDamaged,
+                                "countSessionId" to cleanSessionId,
+                                "countSessionTitle" to cleanSessionTitle,
+                                "packageSummary" to resultingPkgSummary,
+                                "varianceReason" to keptReason,
+                                "recountRequired" to recountReq,
+                                "recountVerifiedByUid" to "",
+                                "recountVerifiedByName" to "",
+                                "recountVerifiedAt" to null,
+                                "countedByUid" to if (newCount != null) uid else "",
+                                "countedByName" to if (newCount != null) actorName else "",
+                                "lastCountedAt" to if (newCount != null) FieldValue.serverTimestamp() else null,
+                                "updatedByUid" to uid,
+                                "updatedByName" to actorName,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                        if (newCount != null && item != null) {
+                            appendCountHistorySnapshot(
+                                writeBatch = writeBatch,
+                                wsRef = wsRef,
+                                workspaceId = workspaceId,
+                                item = item,
+                                countedQty = newCount,
+                                goodCountQty = newGood,
+                                damagedCountQty = newDamaged,
+                                sessionId = cleanSessionId,
+                                sessionTitle = cleanSessionTitle,
+                                batchesForItem = remaining,
+                                locationBreakdown = locationFallback,
+                                packageSummary = resultingPkgSummary,
+                                varianceReason = keptReason,
+                                recountRequired = recountReq,
+                                notes = "Auto-summed after removing lot ${batch.batchNumber}",
+                                uid = uid,
+                                actorName = actorName,
+                            )
+                        }
+                        writeBatch.commit().await()
+                        return Result.success(Unit)
+                    } catch (offlineErr: CancellationException) {
+                        throw offlineErr
+                    } catch (offlineErr: Exception) {
+                        handleFirestoreError(offlineErr, OperationType.DELETE, lotRef.path)
+                        return Result.failure(offlineErr)
+                    }
+                }
+                handleFirestoreError(e, OperationType.DELETE, lotRef.path)
+                return Result.failure(e)
+            }
+        }
+        return Result.failure(IllegalStateException("Concurrent update conflict while deleting batch. Please retry."))
     }
 
 
@@ -2050,15 +4020,11 @@ class InventoryRepository(
     private fun summarizeBatchPackages(batches: List<StockBatch>): String {
         val withPkg = batches.filter { it.packageSummary.isNotBlank() }
         if (withPkg.isEmpty()) return ""
-        return if (withPkg.size == 1) {
-            withPkg.first().packageSummary.trim().take(300)
-        } else {
-            withPkg.joinToString(" | ") { "${it.batchNumber}: ${it.packageSummary}" }.take(300)
-        }
+        return withPkg.joinToString(" | ") { "${it.batchNumber}: ${it.packageSummary}" }.take(300)
     }
 
     private fun appendCountHistorySnapshot(
-        writeBatch: com.google.firebase.firestore.WriteBatch,
+        writeBatch: WriteBatch,
         wsRef: com.google.firebase.firestore.DocumentReference,
         workspaceId: String,
         item: InventoryItem,
@@ -2070,10 +4036,52 @@ class InventoryRepository(
         batchesForItem: List<StockBatch>,
         locationBreakdown: List<LocationCountBreakdown> = item.locationCounts,
         packageSummary: String = "",
+        varianceReason: String = "",
+        recountRequired: Boolean = false,
         notes: String,
         uid: String,
         actorName: String,
     ) {
+        val historyRef = wsRef.collection("countHistory").document()
+        writeBatch.set(
+            historyRef,
+            buildCountHistoryDocumentMap(
+                workspaceId = workspaceId,
+                item = item,
+                countedQty = countedQty,
+                goodCountQty = goodCountQty,
+                damagedCountQty = damagedCountQty,
+                sessionId = sessionId,
+                sessionTitle = sessionTitle,
+                batchesForItem = batchesForItem,
+                locationBreakdown = locationBreakdown,
+                packageSummary = packageSummary,
+                varianceReason = varianceReason,
+                recountRequired = recountRequired,
+                notes = notes,
+                uid = uid,
+                actorName = actorName,
+            ),
+        )
+    }
+
+    private fun buildCountHistoryDocumentMap(
+        workspaceId: String,
+        item: InventoryItem,
+        countedQty: Double,
+        goodCountQty: Double? = null,
+        damagedCountQty: Double? = null,
+        sessionId: String = "",
+        sessionTitle: String = "",
+        batchesForItem: List<StockBatch>,
+        locationBreakdown: List<LocationCountBreakdown> = item.locationCounts,
+        packageSummary: String = "",
+        varianceReason: String = "",
+        recountRequired: Boolean = false,
+        notes: String,
+        uid: String,
+        actorName: String,
+    ): Map<String, Any> {
         val safeDamaged = roundQty3((damagedCountQty ?: 0.0).coerceIn(0.0, 100_000_000.0))
         val safeGood = roundQty3(
             (goodCountQty ?: (countedQty - safeDamaged).coerceAtLeast(0.0)).coerceIn(0.0, 100_000_000.0)
@@ -2093,6 +4101,7 @@ class InventoryRepository(
         val cleanPkgSummary = packageSummary.trim().take(300)
         val cleanSessionId = sessionId.trim().take(128)
         val cleanSessionTitle = sessionTitle.trim().take(80)
+        val cleanVarianceReason = if (!isZeroQty(variance)) varianceReason.trim().take(80) else ""
 
         val warehouseBreakdown = if (batchesForItem.isNotEmpty()) {
             batchesForItem
@@ -2144,8 +4153,7 @@ class InventoryRepository(
                 )
             }
 
-        val batchBreakdown = batchesForItem
-            .sortedBy { it.expiryDate.ifBlank { it.receivedDate.ifBlank { "9999-99-99" } } }
+        val batchBreakdown = sortBatchesFefo(batchesForItem)
             .take(200)
             .map { lot ->
                 mapOf(
@@ -2162,297 +4170,445 @@ class InventoryRepository(
                 )
             }
 
-        val historyRef = wsRef.collection("countHistory").document()
-        writeBatch.set(
-            historyRef,
-            mapOf(
-                "workspaceId" to workspaceId,
-                "itemId" to item.id,
-                "sku" to cleanSku,
-                "itemName" to cleanItemName,
-                "uom" to cleanUom,
-                "erpClosingBalance" to erpClosing,
-                "physicalCountQty" to safeCount,
-                "goodCountQty" to safeGood,
-                "damagedCountQty" to safeDamaged,
-                "sessionId" to cleanSessionId,
-                "sessionTitle" to cleanSessionTitle,
-                "variance" to variance,
-                "status" to status,
-                "packageSummary" to cleanPkgSummary,
-                "warehouseBreakdown" to warehouseBreakdown,
-                "locationBreakdown" to cleanLocationBreakdown,
-                "batchBreakdown" to batchBreakdown,
-                "countedByUid" to uid,
-                "countedByName" to cleanActor,
-                "notes" to notes.trim().take(300),
-                "countedAt" to FieldValue.serverTimestamp(),
-            ),
+        return mapOf(
+            "workspaceId" to workspaceId,
+            "itemId" to item.id,
+            "sku" to cleanSku,
+            "itemName" to cleanItemName,
+            "uom" to cleanUom,
+            "erpClosingBalance" to erpClosing,
+            "physicalCountQty" to safeCount,
+            "goodCountQty" to safeGood,
+            "damagedCountQty" to safeDamaged,
+            "sessionId" to cleanSessionId,
+            "sessionTitle" to cleanSessionTitle,
+            "variance" to variance,
+            "status" to status,
+            "packageSummary" to cleanPkgSummary,
+            "warehouseBreakdown" to warehouseBreakdown,
+            "locationBreakdown" to cleanLocationBreakdown,
+            "batchBreakdown" to batchBreakdown,
+            "varianceReason" to cleanVarianceReason,
+            "recountRequired" to recountRequired,
+            "countedByUid" to uid,
+            "countedByName" to cleanActor,
+            "notes" to notes.trim().take(300),
+            "countedAt" to FieldValue.serverTimestamp(),
         )
+    }
+
+    private fun sanitizeNonNegQty(value: Double?): Double? {
+        if (value == null || !value.isFinite()) return null
+        return roundQty3(value.coerceIn(0.0, 100_000_000.0))
+    }
+
+    private fun sanitizeSignedQty(value: Double?): Double? {
+        if (value == null || !value.isFinite()) return null
+        return roundQty3(value.coerceIn(-100_000_000.0, 100_000_000.0))
+    }
+
+    private fun documentToWarehouse(doc: DocumentSnapshot): Warehouse? {
+        if (!doc.exists() || doc.id.isBlank()) return null
+        val pending = doc.metadata.hasPendingWrites()
+        return try {
+            doc.toObject(
+                Warehouse::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )?.let { wh ->
+                wh.copy(
+                    id = wh.id.ifBlank { doc.id },
+                    hasPendingWrites = pending,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Skipping malformed warehouse doc ${doc.id}", e)
+            null
+        }
+    }
+
+    private fun documentToStockActivity(doc: DocumentSnapshot): StockActivity? {
+        if (!doc.exists() || doc.id.isBlank()) return null
+        val pending = doc.metadata.hasPendingWrites()
+        return try {
+            doc.toObject(
+                StockActivity::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )?.let { act ->
+                act.copy(
+                    id = act.id.ifBlank { doc.id },
+                    delta = sanitizeSignedQty(act.delta) ?: 0.0,
+                    hasPendingWrites = pending,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Skipping malformed activity doc ${doc.id}", e)
+            null
+        }
     }
 
     private fun documentToInventoryItem(doc: DocumentSnapshot): InventoryItem? {
-        if (!doc.exists()) return null
+        if (!doc.exists() || doc.id.isBlank()) return null
         val pending = doc.metadata.hasPendingWrites()
-        val mapped = runCatching {
-            doc.toObject(
-                InventoryItem::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-            )
-        }.getOrNull()
-        if (mapped != null) {
-            return mapped.copy(hasPendingWrites = pending)
-        }
         val data = doc.data ?: return null
-        val locRaw = data["locationCounts"] as? List<*>
-        val locCounts = locRaw.orEmpty().mapNotNull { entry ->
-            val m = entry as? Map<*, *> ?: return@mapNotNull null
-            LocationCountBreakdown(
-                locationName = m["locationName"]?.toString().orEmpty(),
-                warehouseId = m["warehouseId"]?.toString().orEmpty(),
-                warehouseName = m["warehouseName"]?.toString().orEmpty(),
-                quantity = (m["quantity"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-                uom = m["uom"]?.toString().orEmpty().ifBlank { "pcs" },
-                packageSummary = m["packageSummary"]?.toString().orEmpty(),
-            )
-        }
-        return InventoryItem(
-            id = doc.id,
-            workspaceId = data["workspaceId"]?.toString().orEmpty(),
-            warehouseId = data["warehouseId"]?.toString().orEmpty(),
-            warehouseName = data["warehouseName"]?.toString().orEmpty(),
-            name = data["name"]?.toString().orEmpty(),
-            sku = data["sku"]?.toString().orEmpty(),
-            category = data["category"]?.toString().orEmpty().ifBlank { "General" },
-            subCategory = data["subCategory"]?.toString().orEmpty(),
-            specifications = data["specifications"]?.toString().orEmpty(),
-            abcClass = AbcPriorityClass.fromRaw(data["abcClass"]?.toString()).code,
-            location = data["location"]?.toString().orEmpty(),
-            uom = data["uom"]?.toString().orEmpty().ifBlank { "pcs" },
-            qtyOfPkg = (data["qtyOfPkg"] as? Number)?.toDouble()?.let(::roundQty3)?.coerceAtLeast(0.001) ?: 1.0,
-            inStockQty = (data["inStockQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            countNotes = data["countNotes"]?.toString().orEmpty(),
-            notes = data["notes"]?.toString().orEmpty(),
-            physicalCountQty = (data["physicalCountQty"] as? Number)?.toDouble()?.let(::roundQty3),
-            goodCountQty = (data["goodCountQty"] as? Number)?.toDouble()?.let(::roundQty3),
-            damagedCountQty = (data["damagedCountQty"] as? Number)?.toDouble()?.let(::roundQty3),
-            countSessionId = data["countSessionId"]?.toString().orEmpty(),
-            countSessionTitle = data["countSessionTitle"]?.toString().orEmpty(),
-            packageSummary = data["packageSummary"]?.toString().orEmpty(),
-            locationCounts = locCounts,
-            countedByUid = data["countedByUid"]?.toString().orEmpty(),
-            countedByName = data["countedByName"]?.toString().orEmpty(),
-            lastCountedAt = runCatching {
-                doc.getTimestamp("lastCountedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull(),
-            updatedByUid = data["updatedByUid"]?.toString().orEmpty(),
-            updatedByName = data["updatedByName"]?.toString().orEmpty(),
-            createdAt = runCatching {
-                doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull(),
-            updatedAt = runCatching {
+        return try {
+            val effectiveUpdatedAt = runCatching {
                 doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull(),
-            hasPendingWrites = pending,
-        )
+                    ?: doc.getTimestamp("lastUpdated", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.getOrNull()
+            val parsedMinOrderQty = sanitizeNonNegQty(
+                ((data["minOrderQty"] as? Number)
+                    ?: (data["reorderLevel"] as? Number)
+                    ?: (data["ReorderLevel"] as? Number))
+                    ?.toDouble(),
+            ) ?: 0.0
+            val rawWarehouseFallback = data["warehouse"]?.toString()?.trim().orEmpty()
+            val rawWarehouseCodeFallback = data["warehouseCode"]?.toString()?.trim().orEmpty()
+            val mapped = runCatching {
+                doc.toObject(
+                    InventoryItem::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                )
+            }.getOrNull()
+            if (mapped != null) {
+                val resolvedMin = sanitizeNonNegQty(mapped.minOrderQty)
+                    ?.takeIf { it > 0.0 } ?: parsedMinOrderQty
+                val resolvedPkg = mapped.qtyOfPkg.takeIf { it.isFinite() && it >= 0.001 }
+                    ?.let(::roundQty3) ?: 1.0
+                val cleanWhId = mapped.warehouseId.trim().ifBlank { rawWarehouseCodeFallback }
+                val cleanWhName = mapped.warehouseName.trim().ifBlank { rawWarehouseFallback }
+                return mapped.copy(
+                    id = mapped.id.ifBlank { doc.id },
+                    warehouseId = cleanWhId,
+                    warehouseName = cleanWhName,
+                    uom = mapped.uom.ifBlank { "pcs" },
+                    qtyOfPkg = resolvedPkg,
+                    inStockQty = sanitizeNonNegQty(mapped.inStockQty) ?: 0.0,
+                    minOrderQty = resolvedMin,
+                    physicalCountQty = sanitizeNonNegQty(mapped.physicalCountQty),
+                    goodCountQty = sanitizeNonNegQty(mapped.goodCountQty),
+                    damagedCountQty = sanitizeNonNegQty(mapped.damagedCountQty),
+                    locationCounts = mapped.locationCounts.map { loc ->
+                        loc.copy(
+                            warehouseId = loc.warehouseId.trim(),
+                            warehouseName = loc.warehouseName.trim(),
+                            quantity = sanitizeNonNegQty(loc.quantity) ?: 0.0,
+                            uom = loc.uom.ifBlank { "pcs" },
+                        )
+                    },
+                    updatedAt = mapped.updatedAt ?: effectiveUpdatedAt,
+                    hasPendingWrites = pending,
+                )
+            }
+            val locRaw = data["locationCounts"] as? List<*>
+            val locCounts = locRaw.orEmpty().mapNotNull { entry ->
+                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                LocationCountBreakdown(
+                    locationName = m["locationName"]?.toString().orEmpty(),
+                    warehouseId = m["warehouseId"]?.toString()?.trim().orEmpty(),
+                    warehouseName = m["warehouseName"]?.toString()?.trim().orEmpty(),
+                    quantity = sanitizeNonNegQty((m["quantity"] as? Number)?.toDouble()) ?: 0.0,
+                    uom = m["uom"]?.toString().orEmpty().ifBlank { "pcs" },
+                    packageSummary = m["packageSummary"]?.toString().orEmpty(),
+                )
+            }
+            val rawPkg = (data["qtyOfPkg"] as? Number)?.toDouble()
+            InventoryItem(
+                id = doc.id,
+                workspaceId = data["workspaceId"]?.toString().orEmpty(),
+                warehouseId = data["warehouseId"]?.toString()?.trim().orEmpty().ifBlank { rawWarehouseCodeFallback },
+                warehouseName = data["warehouseName"]?.toString()?.trim().orEmpty().ifBlank { rawWarehouseFallback },
+                name = data["name"]?.toString().orEmpty(),
+                sku = data["sku"]?.toString().orEmpty(),
+                category = data["category"]?.toString().orEmpty().ifBlank { "General" },
+                subCategory = data["subCategory"]?.toString().orEmpty(),
+                specifications = data["specifications"]?.toString().orEmpty(),
+                abcClass = AbcPriorityClass.fromRaw(data["abcClass"]?.toString()).code,
+                location = data["location"]?.toString().orEmpty(),
+                uom = data["uom"]?.toString().orEmpty().ifBlank { "pcs" },
+                qtyOfPkg = rawPkg?.takeIf { it.isFinite() && it >= 0.001 }?.let(::roundQty3) ?: 1.0,
+                inStockQty = sanitizeNonNegQty((data["inStockQty"] as? Number)?.toDouble()) ?: 0.0,
+                minOrderQty = parsedMinOrderQty,
+                countNotes = data["countNotes"]?.toString().orEmpty(),
+                notes = data["notes"]?.toString().orEmpty(),
+                physicalCountQty = sanitizeNonNegQty((data["physicalCountQty"] as? Number)?.toDouble()),
+                goodCountQty = sanitizeNonNegQty((data["goodCountQty"] as? Number)?.toDouble()),
+                damagedCountQty = sanitizeNonNegQty((data["damagedCountQty"] as? Number)?.toDouble()),
+                countSessionId = data["countSessionId"]?.toString().orEmpty(),
+                countSessionTitle = data["countSessionTitle"]?.toString().orEmpty(),
+                packageSummary = data["packageSummary"]?.toString().orEmpty(),
+                locationCounts = locCounts,
+                varianceReason = data["varianceReason"]?.toString().orEmpty(),
+                recountRequired = data["recountRequired"] as? Boolean ?: false,
+                recountVerifiedByUid = data["recountVerifiedByUid"]?.toString().orEmpty(),
+                recountVerifiedByName = data["recountVerifiedByName"]?.toString().orEmpty(),
+                recountVerifiedAt = runCatching {
+                    doc.getTimestamp("recountVerifiedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull(),
+                countedByUid = data["countedByUid"]?.toString().orEmpty(),
+                countedByName = data["countedByName"]?.toString().orEmpty(),
+                lastCountedAt = runCatching {
+                    doc.getTimestamp("lastCountedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull(),
+                updatedByUid = data["updatedByUid"]?.toString().orEmpty(),
+                updatedByName = data["updatedByName"]?.toString().orEmpty(),
+                createdAt = runCatching {
+                    doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull(),
+                updatedAt = effectiveUpdatedAt,
+                hasPendingWrites = pending,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Skipping malformed inventory doc ${doc.id}", e)
+            null
+        }
     }
 
     private fun documentToStockBatch(doc: DocumentSnapshot): StockBatch? {
-        if (!doc.exists()) return null
+        if (!doc.exists() || doc.id.isBlank()) return null
         val pending = doc.metadata.hasPendingWrites()
-        val mapped = runCatching {
-            doc.toObject(
-                StockBatch::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-            )
-        }.getOrNull()
-        if (mapped != null) {
-            return mapped.copy(hasPendingWrites = pending)
-        }
-        val data = doc.data ?: return null
-        return StockBatch(
-            id = doc.id,
-            workspaceId = data["workspaceId"]?.toString().orEmpty(),
-            itemId = data["itemId"]?.toString().orEmpty(),
-            itemName = data["itemName"]?.toString().orEmpty(),
-            sku = data["sku"]?.toString().orEmpty(),
-            warehouseId = data["warehouseId"]?.toString().orEmpty(),
-            warehouseName = data["warehouseName"]?.toString().orEmpty(),
-            batchNumber = data["batchNumber"]?.toString().orEmpty(),
-            receivedDate = data["receivedDate"]?.toString().orEmpty(),
-            manufactureDate = data["manufactureDate"]?.toString().orEmpty(),
-            expiryDate = data["expiryDate"]?.toString().orEmpty(),
-            quantity = (data["quantity"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            uom = data["uom"]?.toString().orEmpty().ifBlank { "kg" },
-            packageSummary = data["packageSummary"]?.toString().orEmpty(),
-            notes = data["notes"]?.toString().orEmpty(),
-            updatedByUid = data["updatedByUid"]?.toString().orEmpty(),
-            updatedByName = data["updatedByName"]?.toString().orEmpty(),
-            createdAt = runCatching {
-                doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull(),
-            updatedAt = runCatching {
+        return try {
+            val data = doc.data ?: return null
+            val rawWhFallback = data["warehouse"]?.toString()?.trim().orEmpty()
+            val rawWhCodeFallback = data["warehouseCode"]?.toString()?.trim().orEmpty()
+            val effectiveUpdatedAt = runCatching {
                 doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull(),
-            hasPendingWrites = pending,
-        )
+                    ?: doc.getTimestamp("lastUpdated", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.getOrNull()
+            val mapped = runCatching {
+                doc.toObject(
+                    StockBatch::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                )
+            }.getOrNull()
+            if (mapped != null) {
+                return mapped.copy(
+                    id = mapped.id.ifBlank { doc.id },
+                    warehouseId = mapped.warehouseId.trim().ifBlank { rawWhCodeFallback },
+                    warehouseName = mapped.warehouseName.trim().ifBlank { rawWhFallback },
+                    quantity = sanitizeNonNegQty(mapped.quantity) ?: 0.0,
+                    uom = mapped.uom.ifBlank { "kg" },
+                    updatedAt = mapped.updatedAt ?: effectiveUpdatedAt,
+                    hasPendingWrites = pending,
+                )
+            }
+            StockBatch(
+                id = doc.id,
+                workspaceId = data["workspaceId"]?.toString().orEmpty(),
+                itemId = data["itemId"]?.toString().orEmpty(),
+                itemName = data["itemName"]?.toString().orEmpty(),
+                sku = data["sku"]?.toString().orEmpty(),
+                warehouseId = data["warehouseId"]?.toString()?.trim().orEmpty().ifBlank { rawWhCodeFallback },
+                warehouseName = data["warehouseName"]?.toString()?.trim().orEmpty().ifBlank { rawWhFallback },
+                batchNumber = data["batchNumber"]?.toString().orEmpty(),
+                receivedDate = data["receivedDate"]?.toString().orEmpty(),
+                manufactureDate = data["manufactureDate"]?.toString().orEmpty(),
+                expiryDate = data["expiryDate"]?.toString().orEmpty(),
+                quantity = sanitizeNonNegQty((data["quantity"] as? Number)?.toDouble()) ?: 0.0,
+                uom = data["uom"]?.toString().orEmpty().ifBlank { "kg" },
+                packageSummary = data["packageSummary"]?.toString().orEmpty(),
+                notes = data["notes"]?.toString().orEmpty(),
+                updatedByUid = data["updatedByUid"]?.toString().orEmpty(),
+                updatedByName = data["updatedByName"]?.toString().orEmpty(),
+                createdAt = runCatching {
+                    doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull(),
+                updatedAt = effectiveUpdatedAt,
+                hasPendingWrites = pending,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Skipping malformed batch doc ${doc.id}", e)
+            null
+        }
     }
 
     private fun documentToCountHistory(doc: DocumentSnapshot): CountHistory? {
-        if (!doc.exists()) return null
+        if (!doc.exists() || doc.id.isBlank()) return null
         val pending = doc.metadata.hasPendingWrites()
         val data = doc.data ?: return null
+        return try {
+            val whRaw = data["warehouseBreakdown"] as? List<*>
+            val warehouseBreakdown = whRaw.orEmpty().mapNotNull { entry ->
+                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                WarehouseCountBreakdown(
+                    warehouseId = m["warehouseId"]?.toString().orEmpty(),
+                    warehouseName = m["warehouseName"]?.toString().orEmpty(),
+                    quantity = sanitizeNonNegQty((m["quantity"] as? Number)?.toDouble()) ?: 0.0,
+                    uom = m["uom"]?.toString().orEmpty().ifBlank { "pcs" },
+                )
+            }
 
-        val whRaw = data["warehouseBreakdown"] as? List<*>
-        val warehouseBreakdown = whRaw.orEmpty().mapNotNull { entry ->
-            val m = entry as? Map<*, *> ?: return@mapNotNull null
-            WarehouseCountBreakdown(
-                warehouseId = m["warehouseId"]?.toString().orEmpty(),
-                warehouseName = m["warehouseName"]?.toString().orEmpty(),
-                quantity = (m["quantity"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-                uom = m["uom"]?.toString().orEmpty().ifBlank { "pcs" },
+            val locRaw = data["locationBreakdown"] as? List<*>
+            val locationBreakdown = locRaw.orEmpty().mapNotNull { entry ->
+                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                LocationCountBreakdown(
+                    locationName = m["locationName"]?.toString().orEmpty(),
+                    warehouseId = m["warehouseId"]?.toString().orEmpty(),
+                    warehouseName = m["warehouseName"]?.toString().orEmpty(),
+                    quantity = sanitizeNonNegQty((m["quantity"] as? Number)?.toDouble()) ?: 0.0,
+                    uom = m["uom"]?.toString().orEmpty().ifBlank { "pcs" },
+                    packageSummary = m["packageSummary"]?.toString().orEmpty(),
+                )
+            }
+
+            val batchRaw = data["batchBreakdown"] as? List<*>
+            val batchBreakdown = batchRaw.orEmpty().mapNotNull { entry ->
+                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                val expDate = m["expiryDate"]?.toString().orEmpty()
+                BatchCountBreakdown(
+                    batchNumber = m["batchNumber"]?.toString().orEmpty(),
+                    receivedDate = m["receivedDate"]?.toString().orEmpty(),
+                    manufactureDate = m["manufactureDate"]?.toString().orEmpty(),
+                    expiryDate = expDate,
+                    warehouseId = m["warehouseId"]?.toString().orEmpty(),
+                    warehouseName = m["warehouseName"]?.toString().orEmpty(),
+                    quantity = sanitizeNonNegQty((m["quantity"] as? Number)?.toDouble()) ?: 0.0,
+                    uom = m["uom"]?.toString().orEmpty().ifBlank { "kg" },
+                    expiryStatus = m["expiryStatus"]?.toString().orEmpty().ifBlank {
+                        if (expDate.isBlank()) BatchExpiryStatus.NO_EXPIRY.label else BatchExpiryStatus.VALID.label
+                    },
+                    packageSummary = m["packageSummary"]?.toString().orEmpty(),
+                )
+            }
+
+            CountHistory(
+                id = doc.id,
+                workspaceId = data["workspaceId"]?.toString().orEmpty(),
+                itemId = data["itemId"]?.toString().orEmpty(),
+                sku = data["sku"]?.toString().orEmpty(),
+                itemName = data["itemName"]?.toString().orEmpty(),
+                uom = data["uom"]?.toString().orEmpty().ifBlank { "pcs" },
+                erpClosingBalance = sanitizeNonNegQty((data["erpClosingBalance"] as? Number)?.toDouble()) ?: 0.0,
+                physicalCountQty = sanitizeNonNegQty((data["physicalCountQty"] as? Number)?.toDouble()) ?: 0.0,
+                goodCountQty = sanitizeNonNegQty((data["goodCountQty"] as? Number)?.toDouble()),
+                damagedCountQty = sanitizeNonNegQty((data["damagedCountQty"] as? Number)?.toDouble()),
+                sessionId = data["sessionId"]?.toString().orEmpty(),
+                sessionTitle = data["sessionTitle"]?.toString().orEmpty(),
+                variance = sanitizeSignedQty((data["variance"] as? Number)?.toDouble()) ?: 0.0,
+                status = data["status"]?.toString().orEmpty().ifBlank { "MATCH" },
+                packageSummary = data["packageSummary"]?.toString().orEmpty(),
+                warehouseBreakdown = warehouseBreakdown,
+                locationBreakdown = locationBreakdown,
+                batchBreakdown = batchBreakdown,
+                varianceReason = data["varianceReason"]?.toString().orEmpty(),
+                recountRequired = data["recountRequired"] as? Boolean ?: false,
+                countedByUid = data["countedByUid"]?.toString().orEmpty(),
+                countedByName = data["countedByName"]?.toString().orEmpty(),
+                notes = data["notes"]?.toString().orEmpty(),
+                countedAt = runCatching {
+                    doc.getTimestamp("countedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull(),
+                hasPendingWrites = pending,
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Skipping malformed countHistory doc ${doc.id}", e)
+            null
         }
-
-        val locRaw = data["locationBreakdown"] as? List<*>
-        val locationBreakdown = locRaw.orEmpty().mapNotNull { entry ->
-            val m = entry as? Map<*, *> ?: return@mapNotNull null
-            LocationCountBreakdown(
-                locationName = m["locationName"]?.toString().orEmpty(),
-                warehouseId = m["warehouseId"]?.toString().orEmpty(),
-                warehouseName = m["warehouseName"]?.toString().orEmpty(),
-                quantity = (m["quantity"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-                uom = m["uom"]?.toString().orEmpty().ifBlank { "pcs" },
-                packageSummary = m["packageSummary"]?.toString().orEmpty(),
-            )
-        }
-
-        val batchRaw = data["batchBreakdown"] as? List<*>
-        val batchBreakdown = batchRaw.orEmpty().mapNotNull { entry ->
-            val m = entry as? Map<*, *> ?: return@mapNotNull null
-            val expDate = m["expiryDate"]?.toString().orEmpty()
-            BatchCountBreakdown(
-                batchNumber = m["batchNumber"]?.toString().orEmpty(),
-                receivedDate = m["receivedDate"]?.toString().orEmpty(),
-                manufactureDate = m["manufactureDate"]?.toString().orEmpty(),
-                expiryDate = expDate,
-                warehouseId = m["warehouseId"]?.toString().orEmpty(),
-                warehouseName = m["warehouseName"]?.toString().orEmpty(),
-                quantity = (m["quantity"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-                uom = m["uom"]?.toString().orEmpty().ifBlank { "kg" },
-                expiryStatus = m["expiryStatus"]?.toString().orEmpty().ifBlank {
-                    if (expDate.isBlank()) BatchExpiryStatus.NO_EXPIRY.label else BatchExpiryStatus.VALID.label
-                },
-                packageSummary = m["packageSummary"]?.toString().orEmpty(),
-            )
-        }
-
-        return CountHistory(
-            id = doc.id,
-            workspaceId = data["workspaceId"]?.toString().orEmpty(),
-            itemId = data["itemId"]?.toString().orEmpty(),
-            sku = data["sku"]?.toString().orEmpty(),
-            itemName = data["itemName"]?.toString().orEmpty(),
-            uom = data["uom"]?.toString().orEmpty().ifBlank { "pcs" },
-            erpClosingBalance = (data["erpClosingBalance"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            physicalCountQty = (data["physicalCountQty"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            goodCountQty = (data["goodCountQty"] as? Number)?.toDouble()?.let(::roundQty3),
-            damagedCountQty = (data["damagedCountQty"] as? Number)?.toDouble()?.let(::roundQty3),
-            sessionId = data["sessionId"]?.toString().orEmpty(),
-            sessionTitle = data["sessionTitle"]?.toString().orEmpty(),
-            variance = (data["variance"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-            status = data["status"]?.toString().orEmpty().ifBlank { "MATCH" },
-            packageSummary = data["packageSummary"]?.toString().orEmpty(),
-            warehouseBreakdown = warehouseBreakdown,
-            locationBreakdown = locationBreakdown,
-            batchBreakdown = batchBreakdown,
-            countedByUid = data["countedByUid"]?.toString().orEmpty(),
-            countedByName = data["countedByName"]?.toString().orEmpty(),
-            notes = data["notes"]?.toString().orEmpty(),
-            countedAt = runCatching {
-                doc.getTimestamp("countedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull(),
-            hasPendingWrites = pending,
-        )
     }
 
     private fun documentToCountSession(doc: DocumentSnapshot): CountSession? {
-        if (!doc.exists()) return null
+        if (!doc.exists() || doc.id.isBlank()) return null
         val pending = doc.metadata.hasPendingWrites()
-        val mapped = runCatching {
-            doc.toObject(
-                CountSession::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        return try {
+            val mapped = runCatching {
+                doc.toObject(
+                    CountSession::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                )
+            }.getOrNull()
+            if (mapped != null) {
+                return mapped.copy(
+                    id = mapped.id.ifBlank { doc.id },
+                    hasPendingWrites = pending,
+                )
+            }
+            val data = doc.data ?: return null
+            CountSession(
+                id = doc.id,
+                workspaceId = data["workspaceId"]?.toString().orEmpty(),
+                title = data["title"]?.toString().orEmpty(),
+                status = data["status"]?.toString().orEmpty().ifBlank { CountSessionStatus.ACTIVE.label },
+                scopeWarehouseId = data["scopeWarehouseId"]?.toString().orEmpty(),
+                scopeWarehouseName = data["scopeWarehouseName"]?.toString().orEmpty(),
+                scopeCategory = data["scopeCategory"]?.toString().orEmpty(),
+                scopeAbcClass = data["scopeAbcClass"]?.toString().orEmpty(),
+                totalTargetSkus = ((data["totalTargetSkus"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L),
+                startedByUid = data["startedByUid"]?.toString().orEmpty(),
+                startedByName = data["startedByName"]?.toString().orEmpty(),
+                lockedByUid = data["lockedByUid"]?.toString().orEmpty(),
+                lockedByName = data["lockedByName"]?.toString().orEmpty(),
+                startedAt = runCatching {
+                    doc.getTimestamp("startedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull(),
+                lockedAt = runCatching {
+                    doc.getTimestamp("lockedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull(),
+                updatedAt = runCatching {
+                    doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull(),
+                hasPendingWrites = pending,
             )
-        }.getOrNull()
-        if (mapped != null) {
-            return mapped.copy(hasPendingWrites = pending)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Skipping malformed countSession doc ${doc.id}", e)
+            null
         }
-        val data = doc.data ?: return null
-        return CountSession(
-            id = doc.id,
-            workspaceId = data["workspaceId"]?.toString().orEmpty(),
-            title = data["title"]?.toString().orEmpty(),
-            status = data["status"]?.toString().orEmpty().ifBlank { CountSessionStatus.ACTIVE.label },
-            scopeWarehouseId = data["scopeWarehouseId"]?.toString().orEmpty(),
-            scopeWarehouseName = data["scopeWarehouseName"]?.toString().orEmpty(),
-            scopeCategory = data["scopeCategory"]?.toString().orEmpty(),
-            scopeAbcClass = data["scopeAbcClass"]?.toString().orEmpty(),
-            totalTargetSkus = (data["totalTargetSkus"] as? Number)?.toLong() ?: 0L,
-            startedByUid = data["startedByUid"]?.toString().orEmpty(),
-            startedByName = data["startedByName"]?.toString().orEmpty(),
-            lockedByUid = data["lockedByUid"]?.toString().orEmpty(),
-            lockedByName = data["lockedByName"]?.toString().orEmpty(),
-            startedAt = runCatching {
-                doc.getTimestamp("startedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull(),
-            lockedAt = runCatching {
-                doc.getTimestamp("lockedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull(),
-            updatedAt = runCatching {
-                doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull(),
-            hasPendingWrites = pending,
-        )
     }
 
     private fun documentToTeamMessage(doc: DocumentSnapshot): TeamMessage? {
-        if (!doc.exists()) return null
+        if (!doc.exists() || doc.id.isBlank()) return null
         val pending = doc.metadata.hasPendingWrites()
         val data = doc.data ?: return null
+        return try {
+            val taggedRaw = data["taggedItems"] as? List<*>
+            val taggedItems = taggedRaw.orEmpty().mapNotNull { entry ->
+                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                val idVal = m["itemId"]?.toString().orEmpty()
+                if (idVal.isBlank()) return@mapNotNull null
+                TaggedItemRef(
+                    itemId = idVal,
+                    sku = m["sku"]?.toString().orEmpty(),
+                    itemName = m["itemName"]?.toString().orEmpty(),
+                    uom = m["uom"]?.toString().orEmpty().ifBlank { "pcs" },
+                    erpClosingBalance = sanitizeNonNegQty((m["erpClosingBalance"] as? Number)?.toDouble()) ?: 0.0,
+                    physicalCountQty = sanitizeNonNegQty((m["physicalCountQty"] as? Number)?.toDouble()),
+                )
+            }
 
-        val taggedRaw = data["taggedItems"] as? List<*>
-        val taggedItems = taggedRaw.orEmpty().mapNotNull { entry ->
-            val m = entry as? Map<*, *> ?: return@mapNotNull null
-            val idVal = m["itemId"]?.toString().orEmpty()
-            if (idVal.isBlank()) return@mapNotNull null
-            TaggedItemRef(
-                itemId = idVal,
-                sku = m["sku"]?.toString().orEmpty(),
-                itemName = m["itemName"]?.toString().orEmpty(),
-                uom = m["uom"]?.toString().orEmpty().ifBlank { "pcs" },
-                erpClosingBalance = (m["erpClosingBalance"] as? Number)?.toDouble()?.let(::roundQty3) ?: 0.0,
-                physicalCountQty = (m["physicalCountQty"] as? Number)?.toDouble()?.let(::roundQty3),
+            TeamMessage(
+                id = doc.id,
+                workspaceId = data["workspaceId"]?.toString().orEmpty(),
+                senderUid = data["senderUid"]?.toString().orEmpty(),
+                senderName = data["senderName"]?.toString().orEmpty(),
+                text = data["text"]?.toString().orEmpty(),
+                tag = data["tag"]?.toString().orEmpty().ifBlank { MessageTagPriority.NOTE.label },
+                taggedItems = taggedItems,
+                createdAt = runCatching {
+                    doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull(),
+                hasPendingWrites = pending,
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Skipping malformed teamMessage doc ${doc.id}", e)
+            null
         }
-
-        return TeamMessage(
-            id = doc.id,
-            workspaceId = data["workspaceId"]?.toString().orEmpty(),
-            senderUid = data["senderUid"]?.toString().orEmpty(),
-            senderName = data["senderName"]?.toString().orEmpty(),
-            text = data["text"]?.toString().orEmpty(),
-            tag = data["tag"]?.toString().orEmpty().ifBlank { MessageTagPriority.NOTE.label },
-            taggedItems = taggedItems,
-            createdAt = runCatching {
-                doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull(),
-            hasPendingWrites = pending,
-        )
     }
 
     companion object {
         private const val TAG = "InventoryRepository"
+        const val DEFAULT_PAGE_SIZE = 20L
         private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private val random = SecureRandom()
 

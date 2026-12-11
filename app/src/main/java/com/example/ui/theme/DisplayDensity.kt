@@ -19,6 +19,8 @@ enum class DisplayDensity(
 
 val LocalDisplayDensity = compositionLocalOf { DisplayDensity.STANDARD }
 
+val LocalHighContrastMode = compositionLocalOf { false }
+
 object DisplayDensityPreferences {
     private const val PREFS_NAME = "markhor_ui_prefs"
     private const val KEY_DISPLAY_DENSITY = "display_density"
@@ -36,3 +38,20 @@ object DisplayDensityPreferences {
             .apply()
     }
 }
+
+object HighContrastPreferences {
+    private const val PREFS_NAME = "markhor_ui_prefs"
+    private const val KEY_HIGH_CONTRAST_DAYLIGHT = "high_contrast_daylight"
+
+    fun load(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HIGH_CONTRAST_DAYLIGHT, false)
+
+    fun save(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_HIGH_CONTRAST_DAYLIGHT, enabled)
+            .apply()
+    }
+}
+

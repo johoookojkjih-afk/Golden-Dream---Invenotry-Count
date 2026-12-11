@@ -43,7 +43,9 @@ import com.example.ui.theme.AmberShortage
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.DisplayDensity
 import com.example.ui.theme.EmeraldSync
+import com.example.ui.theme.ErpCard
 import com.example.ui.theme.ErpSemanticColors
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalDisplayDensity
 import com.example.ui.theme.LocalErpSemanticColors
 import com.example.ui.theme.tabularMono
@@ -81,17 +83,13 @@ fun InventoryAccuracyCard(
     val pctText = if (hasCounts) formatAccuracyPercent(accuracy.overallAccuracyPercent) else "—"
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("dashboard_inventory_accuracy_card"),
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // Header + Overall Accuracy % Badge
             Row(

@@ -620,6 +620,81 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
     }
 
     @Test
+    fun bulkDeleteItems_removesBatchesNotPassedInMemory() = runBlocking {
+        signInTestUser("bulk_del_owner_${UUID.randomUUID()}@test.com")
+        val repository = InventoryRepository(firestore, auth)
+        val workspace = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repository.createWorkspace("Bulk Delete Cleanup").getOrThrow()
+        }
+
+        val itemAId = seedAccessItem(
+            workspaceId = workspace.id,
+            name = "Solvent Alpha",
+            sku = "SOL-A-01",
+            uom = "kg",
+            inStockQty = 50.0,
+        )
+        val itemBId = seedAccessItem(
+            workspaceId = workspace.id,
+            name = "Solvent Beta",
+            sku = "SOL-B-02",
+            uom = "kg",
+            inStockQty = 75.0,
+        )
+        val itemsSnap = withTimeout(FLOW_TIMEOUT_MS) {
+            repository.observeWorkspaceItems(workspace.id).first { it.data.size >= 2 }
+        }
+        val itemA = itemsSnap.data.first { it.id == itemAId }
+        val itemB = itemsSnap.data.first { it.id == itemBId }
+
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            repository.addBatch(
+                workspaceId = workspace.id,
+                item = itemA,
+                batchNumber = "LOT-SOL-1",
+                expiryDate = "2027-06-30",
+                quantity = 20.0,
+                uom = "kg",
+                notes = "First batch",
+            ).getOrThrow()
+            repository.addBatch(
+                workspaceId = workspace.id,
+                item = itemB,
+                batchNumber = "LOT-SOL-2",
+                expiryDate = "2027-07-31",
+                quantity = 30.0,
+                uom = "kg",
+                notes = "Unpassed batch",
+            ).getOrThrow()
+        }
+
+        withTimeout(FLOW_TIMEOUT_MS) {
+            repository.observeWorkspaceBatches(workspace.id).first { it.data.size == 2 }
+        }
+
+        val deletedCount = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repository.deleteItems(
+                workspaceId = workspace.id,
+                items = listOf(itemA, itemB),
+                linkedBatches = emptyList(),
+            ).getOrThrow()
+        }
+        assertEquals(2, deletedCount)
+
+        val batchesSnapshot = withTimeout(DEFAULT_TIMEOUT_MS) {
+            firestore.collection("workspaces")
+                .document(workspace.id)
+                .collection("batches")
+                .get()
+                .await()
+        }
+        assertTrue(
+            "Expected all batches to be deleted even when linkedBatches is empty",
+            batchesSnapshot.isEmpty,
+        )
+    }
+
+    @Test
     fun physicalCountAndBatchAutoSum_updatesCountWithoutOverwritingClosingBalance() = runBlocking {
         signInTestUser("count_owner_${UUID.randomUUID()}@test.com")
         val repository = InventoryRepository(firestore, auth)
@@ -1267,6 +1342,103 @@ class InventoryRepositoryRuleTest : FirestoreEmulatorTestBase() {
                 .data.first { it.id == itemId }
         }
         assertTrue(afterBatchAutoSum.packageSummary.contains("LOT-DRM-1: 4 Drum × 25.5 + 10 = 112 kg"))
+    }
+
+    @Test
+    fun paginationAndDeltaSync_fetchesTwentyPerPageAndOnlyChangedDocuments() = runBlocking {
+        signInTestUser("delta_owner_${UUID.randomUUID()}@test.com")
+        val repository = InventoryRepository(firestore, auth)
+        val workspace = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repository.createWorkspace("Delta Sync Hub").getOrThrow()
+        }
+
+        // Seed 25 items via Access Admin REST API with explicit updatedAt/lastUpdated timestamps
+        val httpClient = HttpClient.newHttpClient()
+        for (i in 1..25) {
+            val docId = "acc_page_${i.toString().padStart(2, '0')}"
+            val sku = "PAG-${i.toString().padStart(3, '0')}"
+            val docUrl = URI.create(
+                "http://127.0.0.1:8085/v1/projects/demo-no-project/databases/$databaseId/documents/workspaces/${workspace.id}/items?documentId=$docId"
+            )
+            val json = """
+                {
+                  "fields": {
+                    "workspaceId": {"stringValue": "${workspace.id}"},
+                    "name": {"stringValue": "Paginated SKU $i"},
+                    "sku": {"stringValue": "$sku"},
+                    "uom": {"stringValue": "kg"},
+                    "inStockQty": {"doubleValue": ${i * 10.0}},
+                    "updatedAt": {"timestampValue": "2026-01-01T00:00:${i.toString().padStart(2, '0')}Z"},
+                    "lastUpdated": {"timestampValue": "2026-01-01T00:00:${i.toString().padStart(2, '0')}Z"}
+                  }
+                }
+            """.trimIndent()
+            val req = HttpRequest.newBuilder(docUrl)
+                .header("Authorization", "Bearer owner")
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .POST(HttpRequest.BodyPublishers.ofString(json, Charsets.UTF_8))
+                .build()
+            val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
+            assertTrue("Expected 2xx creating $docId, got ${resp.statusCode()}", resp.statusCode() in 200..299)
+        }
+
+        // 1. Page 1 returns 20 items with hasMore = true
+        val page1 = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repository.fetchWorkspaceItemsPage(
+                workspaceId = workspace.id,
+                pageSize = 20L,
+            )
+        }
+        assertEquals(20, page1.items.size)
+        assertTrue(page1.hasMore)
+        assertNotNull(page1.lastSnapshot)
+
+        // 2. Page 2 using startAfterSnapshot returns remaining 5 items with hasMore = false
+        val page2 = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repository.fetchWorkspaceItemsPage(
+                workspaceId = workspace.id,
+                pageSize = 20L,
+                startAfterSnapshot = page1.lastSnapshot,
+            )
+        }
+        assertEquals(5, page2.items.size)
+        assertFalse(page2.hasMore)
+        val combinedIds = (page1.items + page2.items).map { it.id }.toSet()
+        assertEquals(25, combinedIds.size)
+
+        // 3. Delta sync since maxTimestamp returns 0 items before any new changes
+        val sinceCursor = checkNotNull(page2.maxTimestamp ?: page1.maxTimestamp)
+        val emptyDelta = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repository.fetchWorkspaceItemsDelta(workspace.id, sinceCursor)
+        }
+        assertTrue(emptyDelta.changedItems.isEmpty())
+
+        // 4. Simulate PC updating ONLY 1 item (lastUpdated only, testing fallback too)
+        val patchUri = URI.create(
+            "http://127.0.0.1:8085/v1/projects/demo-no-project/databases/$databaseId/documents/workspaces/${workspace.id}/items/acc_page_07?updateMask.fieldPaths=inStockQty&updateMask.fieldPaths=lastUpdated"
+        )
+        val patchJson = """
+            {
+              "fields": {
+                "inStockQty": {"doubleValue": 777.5},
+                "lastUpdated": {"timestampValue": "2026-01-02T00:00:00Z"}
+              }
+            }
+        """.trimIndent()
+        val patchReq = HttpRequest.newBuilder(patchUri)
+            .header("Authorization", "Bearer owner")
+            .header("Content-Type", "application/json; charset=UTF-8")
+            .method("PATCH", HttpRequest.BodyPublishers.ofString(patchJson, Charsets.UTF_8))
+            .build()
+        val patchResp = httpClient.send(patchReq, HttpResponse.BodyHandlers.ofString())
+        assertTrue("Expected 2xx patching acc_page_07, got ${patchResp.statusCode()}", patchResp.statusCode() in 200..299)
+
+        val deltaResult = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repository.fetchWorkspaceItemsDelta(workspace.id, sinceCursor)
+        }
+        assertEquals(1, deltaResult.changedItems.size)
+        assertEquals("acc_page_07", deltaResult.changedItems.first().id)
+        assertEquals(777.5, deltaResult.changedItems.first().inStockQty, 0.0001)
     }
 
     private companion object {

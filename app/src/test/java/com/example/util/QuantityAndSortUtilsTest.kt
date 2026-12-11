@@ -174,4 +174,162 @@ class QuantityAndSortUtilsTest {
         assertEquals(QuantityAndSortUtils.PREDEFINED_FACILITY_LOCATIONS, merged.take(25))
         assertEquals(listOf("Overflow-2", "Z-Bay"), merged.drop(25))
     }
+
+    @Test
+    fun reverseAverageWeightCalculator_computesExact3DecimalAverageAndMixedMultiLineSummaries() {
+        // 487.55 kg ÷ 20 ctns = 24.3775 -> rounds Half-Up to 24.378
+        val avg = QuantityAndSortUtils.calculateAverageWeightPerPkg(487.55, 20.0)
+        assertEquals(24.378, avg ?: -1.0, 0.0001)
+
+        // Dividing by zero or missing count returns null without breaking lineTotal
+        assertNull(QuantityAndSortUtils.calculateAverageWeightPerPkg(487.55, 0.0))
+        assertNull(QuantityAndSortUtils.calculateAverageWeightPerPkg(0.0, 20.0))
+
+        val singleReverseLine = QuantityAndSortUtils.PackageLineInput(
+            pkgType = "Ctn",
+            pkgCount = 20.0,
+            mode = QuantityAndSortUtils.PackageCalcMode.BY_TOTAL_WEIGHT,
+            totalWeightQty = 487.55,
+        )
+        assertTrue(singleReverseLine.isActive)
+        assertEquals(487.55, singleReverseLine.lineTotal, 0.0001)
+        assertEquals(24.378, singleReverseLine.averagePerPkg ?: -1.0, 0.0001)
+
+        assertEquals(
+            "487.55 kg / 20 Ctn (Avg 24.378)",
+            QuantityAndSortUtils.formatMultiLinePackageBreakdownSummary(
+                lines = listOf(singleReverseLine),
+                uom = "kg",
+            ),
+        )
+        assertEquals(
+            "487.55 Kg ÷ 20 Ctn = Avg 24.378 / Ctn",
+            QuantityAndSortUtils.formatReverseWeightFormulaBanner(
+                totalWeightQty = 487.55,
+                pkgCount = 20.0,
+                pkgType = "Ctn",
+                uom = "kg",
+            ),
+        )
+
+        // Mix Reverse Weight line + Standard Carton line
+        val standardLine = QuantityAndSortUtils.PackageLineInput(
+            pkgType = "Ctn",
+            unitsPerPkg = 25.0,
+            pkgCount = 4.0,
+            mode = QuantityAndSortUtils.PackageCalcMode.BY_UNIT_WEIGHT,
+        )
+        val mixedLines = listOf(singleReverseLine, standardLine)
+        assertEquals(587.55, QuantityAndSortUtils.calculateMultiLinePackageTotal(mixedLines), 0.0001)
+
+        val mixedSummary = QuantityAndSortUtils.formatMultiLinePackageBreakdownSummary(
+            lines = mixedLines,
+            uom = "kg",
+            maxChars = 160,
+        )
+        assertTrue(mixedSummary.contains("487.55 / 20 Ctn (Avg 24.378)"))
+        assertTrue(mixedSummary.contains("25 × 4 Ctn = 100"))
+        assertTrue(mixedSummary.endsWith("=> Total 587.55 kg"))
+        assertTrue(mixedSummary.length <= 160)
+
+        // Many reverse-weight lines stay bounded within 160 chars while preserving Grand Total
+        val manyMixed = (1..10).map { i ->
+            QuantityAndSortUtils.PackageLineInput(
+                pkgType = "Drum",
+                pkgCount = i.toDouble(),
+                mode = QuantityAndSortUtils.PackageCalcMode.BY_TOTAL_WEIGHT,
+                totalWeightQty = 100.125 + i,
+            )
+        }
+        val expectedTotal = QuantityAndSortUtils.calculateMultiLinePackageTotal(manyMixed)
+        val bounded160 = QuantityAndSortUtils.formatMultiLinePackageBreakdownSummary(
+            lines = manyMixed,
+            uom = "kg",
+            maxChars = 160,
+        )
+        assertTrue(bounded160.length <= 160)
+        assertTrue(bounded160.endsWith("=> Total ${QuantityAndSortUtils.formatQty(expectedTotal)} kg"))
+    }
+
+    @Test
+    fun extractPackageCountAndType_parsesStandardReverseAndMultiLineFormats() {
+        assertNull(QuantityAndSortUtils.extractPackageCountAndType(""))
+        assertNull(QuantityAndSortUtils.extractPackageCountAndType("15 kg (Loose)"))
+        assertNull(QuantityAndSortUtils.extractPackageCountAndType("10×2Ctn=20 + 5×3Ctn=15 … => Total 35 kg"))
+
+        val reverse = QuantityAndSortUtils.extractPackageCountAndType("487.55 kg / 20 Ctn (Avg 24.378)")
+        assertEquals(20.0, reverse?.pkgCount ?: -1.0, 0.0001)
+        assertEquals("Ctn", reverse?.pkgType)
+
+        val standard = QuantityAndSortUtils.extractPackageCountAndType("4 Drums × 25.5 + 10 = 112 kg")
+        assertEquals(4.0, standard?.pkgCount ?: -1.0, 0.0001)
+        assertEquals("Drums", standard?.pkgType)
+
+        val multiMixed = QuantityAndSortUtils.extractPackageCountAndType(
+            "487.55 kg / 20 Ctn (Avg 24.378) | 300 × 2 Ctn = 600 | 10 Loose = 10 => Total 1097.55 kg",
+        )
+        assertEquals(22.0, multiMixed?.pkgCount ?: -1.0, 0.0001)
+        assertEquals("Ctn", multiMixed?.pkgType)
+
+        val compactMulti = QuantityAndSortUtils.extractPackageCountAndType(
+            "487.55/20Ctn(Avg24.378) + 25×4Ctn+10=110 => Total 597.55 kg",
+        )
+        assertEquals(24.0, compactMulti?.pkgCount ?: -1.0, 0.0001)
+        assertEquals("Ctn", compactMulti?.pkgType)
+    }
+
+    @Test
+    fun computeAggregateAverageSummary_calculatesPerLocationAndCombinedPackageAverages() {
+        val empty = QuantityAndSortUtils.computeAggregateAverageSummary(emptyList())
+        assertEquals(0, empty.entryCount)
+        assertEquals(0.0, empty.totalQty, 0.0001)
+        assertNull(empty.avgPerEntry)
+        assertNull(empty.avgWeightPerPkg)
+
+        // Three locations: 100 + 100 + 100 = 300 ctn -> Avg / Bin = 100 ctn
+        val threePlainLocations = QuantityAndSortUtils.computeAggregateAverageSummary(
+            listOf(
+                100.0 to "",
+                100.0 to "",
+                100.0 to "",
+            ),
+        )
+        assertEquals(3, threePlainLocations.entryCount)
+        assertEquals(300.0, threePlainLocations.totalQty, 0.0001)
+        assertEquals(100.0, threePlainLocations.avgPerEntry ?: -1.0, 0.0001)
+        assertEquals(0.0, threePlainLocations.totalPkgCount, 0.0001)
+        assertNull(threePlainLocations.avgWeightPerPkg)
+
+        // Three locations with carton counts: 100/4 Ctn + 100/4 Ctn + 100/4 Ctn = 300 kg / 12 Ctn -> Avg 25 / Ctn
+        val threePackagedLocations = QuantityAndSortUtils.computeAggregateAverageSummary(
+            listOf(
+                100.0 to "100 kg / 4 Ctn (Avg 25)",
+                100.0 to "4 Ctn × 25 = 100 kg",
+                100.0 to "100 kg / 4 Ctn (Avg 25)",
+            ),
+        )
+        assertEquals(3, threePackagedLocations.entryCount)
+        assertEquals(300.0, threePackagedLocations.totalQty, 0.0001)
+        assertEquals(100.0, threePackagedLocations.avgPerEntry ?: -1.0, 0.0001)
+        assertEquals(12.0, threePackagedLocations.totalPkgCount, 0.0001)
+        assertEquals("Ctn", threePackagedLocations.pkgTypeLabel)
+        assertEquals(25.0, threePackagedLocations.avgWeightPerPkg ?: -1.0, 0.0001)
+
+        // Three batches totaling 487.55 kg across 20 Ctn + 1 loose batch -> 487.55 / 20 = 24.378 Half-Up;
+        // total sum 507.55 / 4 lots = 126.888 Avg/Lot
+        val mixedBatches = QuantityAndSortUtils.computeAggregateAverageSummary(
+            listOf(
+                150.0 to "150 kg / 6 Ctn (Avg 25)",
+                200.0 to "200 kg / 8 Ctn (Avg 25)",
+                137.55 to "137.55 kg / 6 Ctn (Avg 22.925)",
+                20.0 to "20 kg (Loose)",
+            ),
+        )
+        assertEquals(4, mixedBatches.entryCount)
+        assertEquals(507.55, mixedBatches.totalQty, 0.0001)
+        assertEquals(126.888, mixedBatches.avgPerEntry ?: -1.0, 0.0001)
+        assertEquals(20.0, mixedBatches.totalPkgCount, 0.0001)
+        assertEquals(487.55, mixedBatches.packagedQtyTotal, 0.0001)
+        assertEquals(24.378, mixedBatches.avgWeightPerPkg ?: -1.0, 0.0001)
+    }
 }

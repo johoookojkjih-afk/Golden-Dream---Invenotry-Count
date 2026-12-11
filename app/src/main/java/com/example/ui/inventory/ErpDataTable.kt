@@ -1,6 +1,7 @@
 package com.example.ui.inventory
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -25,7 +26,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Close
@@ -51,25 +51,43 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.CountVarianceStatus
 import com.example.data.model.InventoryItem
+import com.example.ui.theme.BrandAccent
+import com.example.ui.theme.BrandDanger
+import com.example.ui.theme.BrandSuccess
+import com.example.ui.theme.BrandWarning
 import com.example.ui.theme.DisplayDensity
+import com.example.ui.theme.ErpTokens
+import com.example.ui.theme.InkSecondaryLight
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.erpSoftCardShadow
 import com.example.ui.theme.tabularMono
 import com.example.util.ErpItemColumn
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
@@ -111,7 +129,7 @@ fun computeErpTableMetrics(
     val baseErpBalWidth = if (ErpItemColumn.ERP_BAL in safeColumns) (if (isCompact) 68.dp else 82.dp) else 0.dp
     val baseCountWidth = if (ErpItemColumn.COUNT in safeColumns) (if (isCompact) 68.dp else 82.dp) else 0.dp
     val baseDiffWidth = if (ErpItemColumn.DIFF_STATUS in safeColumns) (if (isCompact) 76.dp else 90.dp) else 0.dp
-    val actionWidth = if (showQuickCountAction) (if (isCompact) 40.dp else 46.dp) else 0.dp
+    val actionWidth = if (showQuickCountAction) (if (isCompact) 40.dp else 48.dp) else 0.dp
 
     val baseMinWidth = (cellPad * 2) +
         checkboxWidth +
@@ -365,12 +383,13 @@ fun ErpDataTableHeader(
     modifier: Modifier = Modifier,
 ) {
     val headerShape = if (showColumnHeaders) {
-        RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+        RoundedCornerShape(topStart = ErpTokens.CardRadius, topEnd = ErpTokens.CardRadius)
     } else {
-        RoundedCornerShape(12.dp)
+        ErpTokens.CardShape
     }
     val headerBg = MaterialTheme.colorScheme.surfaceVariant
     val headerTextSize = if (metrics.isCompact) 9.5.sp else 11.sp
+    val isHighContrast = com.example.ui.theme.LocalHighContrastMode.current
     val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
 
@@ -379,8 +398,9 @@ fun ErpDataTableHeader(
         shape = headerShape,
         modifier = modifier
             .fillMaxWidth()
+            .erpSoftCardShadow(shape = headerShape)
             .border(
-                width = 1.dp,
+                width = if (isHighContrast) 1.5.dp else 1.dp,
                 color = MaterialTheme.colorScheme.outline,
                 shape = headerShape,
             )
@@ -400,13 +420,13 @@ fun ErpDataTableHeader(
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ErpTokens.ButtonShape,
                     border = BorderStroke(
-                        width = if (isSearchFocused || searchQuery.isNotEmpty()) 1.5.dp else 1.dp,
+                        width = if (isSearchFocused || searchQuery.isNotEmpty() || isHighContrast) 1.5.dp else 1.dp,
                         color = if (isSearchFocused || searchQuery.isNotEmpty()) {
                             MaterialTheme.colorScheme.primary
                         } else {
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+                            MaterialTheme.colorScheme.outline
                         },
                     ),
                     modifier = Modifier.weight(1f),
@@ -506,7 +526,6 @@ fun ErpDataTableHeader(
                                 onClick = { onSearchChange("") },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(40.dp)
                                     .testTag("${searchTestTag}_clear"),
                             ) {
                                 Icon(
@@ -644,7 +663,7 @@ fun ErpDataTableHeader(
                     }
                 }
                 HorizontalDivider(
-                    thickness = 0.5.dp,
+                    thickness = if (isHighContrast) 1.dp else 0.5.dp,
                     color = MaterialTheme.colorScheme.outline,
                 )
             }
@@ -652,7 +671,7 @@ fun ErpDataTableHeader(
     }
 }
 
-private val ErpRowBottomShape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+private val ErpRowBottomShape = RoundedCornerShape(bottomStart = ErpTokens.CardRadius, bottomEnd = ErpTokens.CardRadius)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -700,6 +719,7 @@ fun ErpDataTableRow(
 
     val outlineColor = MaterialTheme.colorScheme.outline
     val semantic = LocalErpSemanticColors.current
+    val isHighContrast = com.example.ui.theme.LocalHighContrastMode.current
 
     Column(
         modifier = modifier
@@ -708,7 +728,7 @@ fun ErpDataTableRow(
             .background(rowBg)
             .drawWithContent {
                 drawContent()
-                val strokeWidth = 1.dp.toPx()
+                val strokeWidth = (if (isHighContrast) 1.5.dp else 1.dp).toPx()
                 val half = strokeWidth / 2f
                 if (!isLastRow) {
                     drawLine(
@@ -724,7 +744,7 @@ fun ErpDataTableRow(
                         strokeWidth = strokeWidth,
                     )
                 } else {
-                    val radius = 12.dp.toPx().coerceAtMost(size.height / 2f)
+                    val radius = ErpTokens.CardRadius.toPx().coerceAtMost(size.height / 2f)
                     val bottomPath = Path().apply {
                         moveTo(half, 0f)
                         lineTo(half, size.height - radius)
@@ -881,6 +901,47 @@ fun ErpDataTableRow(
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (!maskSystemBalance && item.recountRequired) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Surface(
+                            color = semantic.recountBg,
+                            shape = RoundedCornerShape(5.dp),
+                            border = BorderStroke(0.75.dp, semantic.recountBorder),
+                            modifier = Modifier.testTag("row_recount_badge_${item.id}"),
+                        ) {
+                            Text(
+                                text = "RECOUNT REQUIRED",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.sp,
+                                    lineHeight = 10.sp,
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                color = semantic.recountFg,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                            )
+                        }
+                    } else if (!maskSystemBalance && item.recountVerifiedByName.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Surface(
+                            color = semantic.matchBg,
+                            shape = RoundedCornerShape(5.dp),
+                            modifier = Modifier.testTag("row_recount_verified_${item.id}"),
+                        ) {
+                            Text(
+                                text = "Verified · ${item.recountVerifiedByName}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.sp,
+                                    lineHeight = 10.sp,
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                color = semantic.matchFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -959,8 +1020,16 @@ fun ErpDataTableRow(
                 }
             }
 
-            // 6. Optional Quick-Count Icon Button (Stock Count tab)
+            // 6. Optional Quick-Count Scalloped Verified Seal Badge (Stock Count tab)
             if (showQuickCountAction) {
+                val (sealColor, statusDesc) = when {
+                    blindCountMode && !item.isCounted -> InkSecondaryLight to "Pending"
+                    blindCountMode && item.isCounted -> BrandAccent to "Counted"
+                    item.varianceStatus == CountVarianceStatus.MATCH -> BrandSuccess to "Match"
+                    item.varianceStatus == CountVarianceStatus.SHORTAGE -> BrandWarning to "Shortage"
+                    item.varianceStatus == CountVarianceStatus.OVERAGE -> BrandDanger to "Extra"
+                    else -> InkSecondaryLight to "Pending"
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -968,6 +1037,10 @@ fun ErpDataTableRow(
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onQuickCountClick)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Count stock for ${item.sku} ($statusDesc)"
+                        }
                         .then(
                             if (quickCountTestTag.isNotBlank()) {
                                 Modifier.testTag(quickCountTestTag)
@@ -976,20 +1049,111 @@ fun ErpDataTableRow(
                             },
                         ),
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.FactCheck,
-                        contentDescription = "Count stock for ${item.sku}",
-                        tint = if (item.isCounted) semantic.matchFg else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(19.dp),
+                    VerifiedStatusSealBadge(
+                        badgeColor = sealColor,
+                        modifier = Modifier.size(if (metrics.isCompact) 21.dp else 23.dp),
                     )
                 }
             }
         }
         if (!isLastRow) {
             HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                thickness = if (isHighContrast) 1.dp else 0.5.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = if (isHighContrast) 0.9f else 0.65f),
             )
         }
     }
 }
+
+/**
+ * 12-lobe scalloped Verified Seal badge with a bold rounded white checkmark inside,
+ * colored dynamically by count verification status.
+ */
+@Composable
+fun VerifiedStatusSealBadge(
+    badgeColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val deeperRimColor = remember(badgeColor) { lerp(badgeColor, Color.Black, 0.16f) }
+    val innerCheckShadow = remember(badgeColor) { lerp(badgeColor, Color.Black, 0.24f) }
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+        val cy = h / 2f
+        val maxR = (minOf(w, h) / 2f) * 0.96f
+        val valleyR = maxR * 0.84f
+        val lobePeakR = maxR * 1.03f
+        val lobes = 12
+        val stepAngle = (2.0 * PI) / lobes
+
+        val sealPath = Path().apply {
+            for (i in 0 until lobes) {
+                val startTheta = i * stepAngle - PI / 2.0
+                val midTheta = startTheta + stepAngle / 2.0
+                val endTheta = startTheta + stepAngle
+
+                val sx = cx + (valleyR * cos(startTheta)).toFloat()
+                val sy = cy + (valleyR * sin(startTheta)).toFloat()
+                val px = cx + (lobePeakR * cos(midTheta)).toFloat()
+                val py = cy + (lobePeakR * sin(midTheta)).toFloat()
+                val ex = cx + (valleyR * cos(endTheta)).toFloat()
+                val ey = cy + (valleyR * sin(endTheta)).toFloat()
+
+                if (i == 0) {
+                    moveTo(sx, sy)
+                }
+                quadraticTo(px, py, ex, ey)
+            }
+            close()
+        }
+
+        // Fill scalloped badge with base color and subtle deeper edge rim
+        drawPath(path = sealPath, color = badgeColor)
+        drawPath(
+            path = sealPath,
+            color = deeperRimColor.copy(alpha = 0.35f),
+            style = Stroke(width = minOf(w, h) * 0.03f),
+        )
+
+        // Subtle inner checkmark shadow for crisp badge depth
+        val p1 = Offset(w * 0.29f, h * 0.51f)
+        val p2 = Offset(w * 0.44f, h * 0.66f)
+        val p3 = Offset(w * 0.72f, h * 0.36f)
+        val strokeW = minOf(w, h) * 0.145f
+        val shadowOffset = minOf(w, h) * 0.045f
+
+        val shadowPath = Path().apply {
+            moveTo(p1.x + shadowOffset, p1.y + shadowOffset)
+            lineTo(p2.x + shadowOffset, p2.y + shadowOffset)
+            lineTo(p3.x + shadowOffset, p3.y + shadowOffset)
+        }
+        drawPath(
+            path = shadowPath,
+            color = innerCheckShadow.copy(alpha = 0.42f),
+            style = Stroke(
+                width = strokeW,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+
+        // Crisp white rounded checkmark
+        val checkPath = Path().apply {
+            moveTo(p1.x, p1.y)
+            lineTo(p2.x, p2.y)
+            lineTo(p3.x, p3.y)
+        }
+        drawPath(
+            path = checkPath,
+            color = Color.White,
+            style = Stroke(
+                width = strokeW,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
+}
+

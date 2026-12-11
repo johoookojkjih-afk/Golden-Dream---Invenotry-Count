@@ -1,42 +1,46 @@
 package com.example.ui.inventory
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,14 +48,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AbcPriorityClass
-import com.example.data.model.BatchExpiryStatus
-import com.example.data.model.InventoryItem
-import com.example.data.model.StockBatch
 import com.example.ui.theme.DisplayDensity
-import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalDisplayDensity
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.ui.theme.tabularMono
+import com.example.util.FlashlightTorchController
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
 
 @Composable
@@ -60,16 +66,17 @@ fun SyncStatusPill(
     compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val semantic = LocalErpSemanticColors.current
     val containerColor = when (status) {
-        SyncBannerStatus.Synced -> MaterialTheme.colorScheme.tertiaryContainer
-        is SyncBannerStatus.Syncing -> MaterialTheme.colorScheme.secondaryContainer
-        is SyncBannerStatus.OfflineQueued -> MaterialTheme.colorScheme.secondaryContainer
+        SyncBannerStatus.Synced -> semantic.matchBg
+        is SyncBannerStatus.Syncing -> semantic.accentBg
+        is SyncBannerStatus.OfflineQueued -> semantic.shortBg
         SyncBannerStatus.OfflineCached -> MaterialTheme.colorScheme.surfaceVariant
     }
     val contentColor = when (status) {
-        SyncBannerStatus.Synced -> MaterialTheme.colorScheme.tertiary
-        is SyncBannerStatus.Syncing -> MaterialTheme.colorScheme.secondary
-        is SyncBannerStatus.OfflineQueued -> MaterialTheme.colorScheme.secondary
+        SyncBannerStatus.Synced -> semantic.success
+        is SyncBannerStatus.Syncing -> semantic.accentFg
+        is SyncBannerStatus.OfflineQueued -> semantic.shortFg
         SyncBannerStatus.OfflineCached -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val icon = when (status) {
@@ -96,7 +103,8 @@ fun SyncStatusPill(
 
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(999.dp),
+        shape = ErpTokens.ChipShape,
+        border = BorderStroke(0.75.dp, contentColor.copy(alpha = 0.22f)),
         modifier = modifier.testTag("sync_status_pill"),
     ) {
         Row(
@@ -104,18 +112,19 @@ fun SyncStatusPill(
             horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
             modifier = Modifier.padding(
                 horizontal = if (compact) 8.dp else 10.dp,
-                vertical = 6.dp,
+                vertical = 5.dp,
             ),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(16.dp),
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -130,19 +139,20 @@ fun GlobalOfflineSyncBanner(
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalErpSemanticColors.current
+    val layout = rememberErpLayoutMetrics()
     val bgColor = when (status) {
         is SyncBannerStatus.OfflineQueued -> semantic.overageBg
         SyncBannerStatus.OfflineCached -> semantic.shortBg
         is SyncBannerStatus.Syncing -> semantic.infoBg
-        SyncBannerStatus.Synced -> semantic.matchBg.copy(alpha = 0.78f)
+        SyncBannerStatus.Synced -> semantic.matchBg.copy(alpha = 0.65f)
     }
     val contentColor = when (status) {
-        is SyncBannerStatus.OfflineQueued -> semantic.overageFg
+        is SyncBannerStatus.OfflineQueued -> semantic.danger
         SyncBannerStatus.OfflineCached -> semantic.shortFg
         is SyncBannerStatus.Syncing -> semantic.infoFg
-        SyncBannerStatus.Synced -> semantic.matchFg
+        SyncBannerStatus.Synced -> semantic.success
     }
-    val borderColor = contentColor.copy(alpha = 0.25f)
+    val borderColor = contentColor.copy(alpha = 0.18f)
     val icon = when (status) {
         is SyncBannerStatus.OfflineQueued -> Icons.Rounded.CloudOff
         SyncBannerStatus.OfflineCached -> Icons.Rounded.CloudOff
@@ -172,7 +182,7 @@ fun GlobalOfflineSyncBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = layout.screenHorizontalPad, vertical = 6.dp),
         ) {
             Icon(
                 imageVector = icon,
@@ -183,7 +193,7 @@ fun GlobalOfflineSyncBanner(
             Text(
                 text = message,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -212,8 +222,8 @@ fun AbcPriorityBadge(
     }
     Surface(
         color = bg,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(0.5.dp, fg.copy(alpha = 0.35f)),
+        shape = ErpTokens.ChipShape,
+        border = BorderStroke(0.5.dp, fg.copy(alpha = 0.28f)),
         modifier = modifier.testTag("abc_badge_${abcClass.code}"),
     ) {
         Text(
@@ -221,14 +231,14 @@ fun AbcPriorityBadge(
             style = if (compact) {
                 MaterialTheme.typography.labelSmall.tabularMono().copy(fontSize = 9.sp, lineHeight = 11.sp)
             } else {
-                MaterialTheme.typography.labelSmall.tabularMono()
+                MaterialTheme.typography.labelMedium.tabularMono()
             },
             fontWeight = FontWeight.Bold,
             color = fg,
             maxLines = 1,
             modifier = Modifier.padding(
-                horizontal = if (compact) 4.dp else 7.dp,
-                vertical = if (compact) 1.5.dp else 3.dp,
+                horizontal = if (compact) 5.dp else 8.dp,
+                vertical = if (compact) 2.dp else 4.dp,
             ),
         )
     }
@@ -237,17 +247,20 @@ fun AbcPriorityBadge(
 @Composable
 fun MetricsSummaryStrip(
     metrics: InventoryMetrics,
+    blindCountMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val isCompact = LocalDisplayDensity.current == DisplayDensity.COMPACT
+    val semantic = LocalErpSemanticColors.current
+    val maskBlindTotals = blindCountMode && metrics.countedSkus < metrics.totalSkus
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
     ) {
         MetricMiniCard(
             title = "ERP CLOSING",
-            value = formatDisplayQty(metrics.totalInStockQty),
-            subtitle = "${metrics.totalSkus} SKUs",
+            value = if (maskBlindTotals) "Blind" else formatDisplayQty(metrics.totalInStockQty),
+            subtitle = if (maskBlindTotals) "${metrics.totalSkus} SKUs · Hidden" else "${metrics.totalSkus} SKUs",
             accentColor = MaterialTheme.colorScheme.primary,
             isCompact = isCompact,
             modifier = Modifier.weight(1f),
@@ -255,23 +268,27 @@ fun MetricsSummaryStrip(
         MetricMiniCard(
             title = "COUNTED",
             value = "${metrics.countedSkus}/${metrics.totalSkus}",
-            subtitle = "${metrics.varianceSkus} variance",
-            accentColor = MaterialTheme.colorScheme.tertiary,
+            subtitle = if (maskBlindTotals) "Blind mode" else "${metrics.varianceSkus} variance",
+            accentColor = semantic.success,
             isCompact = isCompact,
             modifier = Modifier.weight(1f),
         )
         MetricMiniCard(
             title = "ZERO STOCK",
-            value = "${metrics.outOfStockCount}",
+            value = if (maskBlindTotals) "Blind" else "${metrics.outOfStockCount}",
             subtitle = if (metrics.pendingSyncCount > 0) {
                 "${metrics.pendingSyncCount} syncing"
+            } else if (maskBlindTotals) {
+                "Hidden in blind mode"
             } else {
                 "Empty ERP balance"
             },
-            accentColor = if (metrics.outOfStockCount > 0) {
-                MaterialTheme.colorScheme.secondary
+            accentColor = if (maskBlindTotals) {
+                semantic.infoFg
+            } else if (metrics.outOfStockCount > 0) {
+                semantic.warning
             } else {
-                MaterialTheme.colorScheme.tertiary
+                semantic.success
             },
             isCompact = isCompact,
             modifier = Modifier.weight(1f),
@@ -288,38 +305,36 @@ private fun MetricMiniCard(
     isCompact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
+        contentPadding = PaddingValues(if (isCompact) 10.dp else 14.dp),
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 1.dp else 2.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 2.dp else 4.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
                         .background(accentColor),
                 )
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
             }
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium.tabularMono().copy(
-                    fontSize = if (isCompact) 14.sp else 16.sp,
-                    lineHeight = if (isCompact) 18.sp else 20.sp,
+                    fontSize = if (isCompact) 15.sp else 18.sp,
+                    lineHeight = if (isCompact) 19.sp else 22.sp,
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold,
@@ -329,373 +344,14 @@ private fun MetricMiniCard(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 10.sp,
-                    lineHeight = 12.5.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun InventoryItemCard(
-    item: InventoryItem,
-    batches: List<StockBatch> = emptyList(),
-    selectionMode: Boolean = false,
-    isSelected: Boolean = false,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit = {},
-    onCountClick: () -> Unit = {},
-    modifier: Modifier = Modifier,
-) {
-    val stockBadgeColor = if (item.isOutOfStock) {
-        MaterialTheme.colorScheme.errorContainer
-    } else {
-        MaterialTheme.colorScheme.tertiaryContainer
-    }
-    val stockBadgeTextColor = if (item.isOutOfStock) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.tertiary
-    }
-    val stockLabel = if (item.isOutOfStock) "OUT" else "IN STOCK"
-
-    val cardColor = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
-    val borderStroke = if (isSelected) {
-        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-    }
-
-    Surface(
-        color = cardColor,
-        shape = RoundedCornerShape(12.dp),
-        border = borderStroke,
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
-            .testTag("inventory_item_${item.id}"),
-    ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
-            ) {
-                if (selectionMode) {
-                    Checkbox(
-                        checked = isSelected,
-                        onCheckedChange = { onClick() },
-                        modifier = Modifier
-                            .padding(end = 6.dp)
-                            .testTag("select_item_checkbox_${item.id}"),
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(7.dp),
-                        ) {
-                            Text(
-                                text = item.sku,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
-                        Surface(
-                            color = stockBadgeColor,
-                            shape = RoundedCornerShape(6.dp),
-                        ) {
-                            Text(
-                                text = stockLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = stockBadgeTextColor,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            )
-                        }
-                        if (item.hasPendingWrites) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(6.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Schedule,
-                                        contentDescription = "Queued for cloud sync",
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(11.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(
-                                        text = "QUEUED",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.secondary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                    val classificationText = buildString {
-                        append(item.category)
-                        if (item.subCategory.isNotBlank()) {
-                            append(" › ")
-                            append(item.subCategory)
-                        }
-                    }
-                    Text(
-                        text = classificationText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                    if (item.specifications.isNotBlank()) {
-                        Text(
-                            text = item.specifications,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                // Read-only ERP Closing Balance Badge (synced from desktop Access database)
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    ) {
-                        Text(
-                            text = "ERP CLOSING",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = formatDisplayQty(item.inStockQty),
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                            fontFamily = JetBrainsMonoFontFamily,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        Text(
-                            text = item.uom,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            // Warehouse, Packaging & Batch summary row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (item.warehouseName.isNotBlank() || item.location.isNotBlank()) {
-                    ErpTagPill(
-                        text = listOf(item.warehouseName, item.location).filter { it.isNotBlank() }.joinToString(" · "),
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-                ErpTagPill(
-                    text = "Qty/Pkg: ${formatDisplayQty(item.qtyOfPkg)} ${item.uom}",
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (item.locationCounts.isNotEmpty()) {
-                    val locsSummary = item.locationCounts.joinToString(", ") {
-                        "${it.locationName}:${formatDisplayQty(it.quantity)}"
-                    }
-                    ErpTagPill(
-                        text = "${item.locationCounts.size} loc ($locsSummary)",
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                        contentColor = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                if (batches.isNotEmpty()) {
-                    val soonest = batches.first()
-                    val (bg, fg) = when (soonest.expiryStatus) {
-                        BatchExpiryStatus.EXPIRED -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.error
-                        BatchExpiryStatus.EXPIRING_SOON -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
-                        BatchExpiryStatus.VALID -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) to MaterialTheme.colorScheme.primary
-                        BatchExpiryStatus.NO_EXPIRY -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    val dateLabel = if (soonest.expiryDate.isNotBlank()) {
-                        "Exp ${soonest.expiryDate}"
-                    } else if (soonest.receivedDate.isNotBlank()) {
-                        "Rcvd ${soonest.receivedDate}"
-                    } else {
-                        "No Expiry"
-                    }
-                    ErpTagPill(
-                        text = "${batches.size} lot(s) · $dateLabel",
-                        containerColor = bg,
-                        contentColor = fg,
-                    )
-                }
-            }
-
-            // Physical Count vs ERP Closing Balance strip
-            val (varBg, varFg) = varianceColors(item.varianceStatus)
-            Surface(
-                color = varBg.copy(alpha = if (item.isCounted) 0.55f else 0.45f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Closing: ${formatDisplayQty(item.inStockQty)} ${item.uom}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Count: ${item.physicalCountQty?.let { "${formatDisplayQty(it)} ${item.uom}" } ?: "Uncounted"}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (item.isCounted) varFg else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        VarianceStatusPill(
-                            status = item.varianceStatus,
-                            variance = item.countVariance,
-                            uom = item.uom,
-                        )
-                        if (item.packageSummary.isNotBlank()) {
-                            Text(
-                                text = "Pkg: ${item.packageSummary}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                color = varFg,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (!selectionMode) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        FilledTonalButton(
-                            onClick = onCountClick,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("card_count_button_${item.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.FactCheck,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (item.isCounted) "Recount" else "Count")
-                        }
-                    }
-                }
-            }
-
-            MiniReconciliationBar(item = item)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (item.countedByName.isNotBlank() && item.isCounted) {
-                        "Counted by ${item.countedByName}"
-                    } else {
-                        "Updated by ${item.updatedByName.ifBlank { "Access Sync" }}"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ErpTagPill(
-    text: String,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant,
-    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-) {
-    Surface(
-        color = containerColor,
-        shape = RoundedCornerShape(8.dp),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = contentColor,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-        )
     }
 }
 
@@ -712,27 +368,25 @@ fun ErpEmptyState(
     secondaryActionTestTag: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 28.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 22.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = ErpTokens.CardShape,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
-                        .padding(10.dp)
+                        .padding(14.dp)
                         .size(28.dp),
                 )
             }
@@ -745,38 +399,36 @@ fun ErpEmptyState(
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
             if ((actionLabel != null && onAction != null) ||
                 (secondaryActionLabel != null && onSecondaryAction != null)
             ) {
-                Spacer(modifier = Modifier.height(2.dp))
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 6.dp),
                 ) {
                     if (secondaryActionLabel != null && onSecondaryAction != null) {
-                        androidx.compose.material3.OutlinedButton(
+                        ErpSecondaryButton(
                             onClick = onSecondaryAction,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = if (secondaryActionTestTag != null) {
                                 Modifier.testTag(secondaryActionTestTag)
                             } else {
                                 Modifier
                             },
                         ) {
-                            Text(secondaryActionLabel)
+                            Text(secondaryActionLabel, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                     if (actionLabel != null && onAction != null) {
-                        androidx.compose.material3.Button(
+                        ErpPrimaryButton(
                             onClick = onAction,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.testTag(actionTestTag),
                         ) {
-                            Text(actionLabel)
+                            Text(actionLabel, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -784,3 +436,200 @@ fun ErpEmptyState(
         }
     }
 }
+
+@Composable
+fun FlashlightTorchIconButton(
+    modifier: Modifier = Modifier,
+    showLabel: Boolean = false,
+    testTag: String = "torch_toggle_button",
+) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val hasFlash = remember(context) { FlashlightTorchController.hasFlash(context) }
+    if (!hasFlash) return
+
+    var torchEnabled by remember { mutableStateOf(false) }
+
+    DisposableEffect(context) {
+        onDispose {
+            if (torchEnabled) {
+                FlashlightTorchController.setTorchEnabled(context, false)
+            }
+        }
+    }
+
+    val semantic = LocalErpSemanticColors.current
+    val bgColor = if (torchEnabled) semantic.shortBg else MaterialTheme.colorScheme.surface
+    val fgColor = if (torchEnabled) semantic.shortFg else MaterialTheme.colorScheme.onSurface
+    val borderColor = if (torchEnabled) semantic.warning else MaterialTheme.colorScheme.outline
+    val label = if (torchEnabled) "Torch On" else "Torch Off"
+
+    Surface(
+        onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            val next = !torchEnabled
+            torchEnabled = if (FlashlightTorchController.setTorchEnabled(context, next)) {
+                next
+            } else {
+                false
+            }
+        },
+        color = bgColor,
+        shape = ErpTokens.ChipShape,
+        border = BorderStroke(if (torchEnabled) 1.5.dp else 1.dp, borderColor),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .testTag(testTag),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(
+                horizontal = if (showLabel) 10.dp else 8.dp,
+                vertical = 6.dp,
+            ),
+        ) {
+            Icon(
+                imageVector = if (torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                contentDescription = if (torchEnabled) "Turn off drum label flashlight" else "Turn on drum label flashlight",
+                tint = fgColor,
+                modifier = Modifier.size(18.dp),
+            )
+            if (showLabel) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fgColor,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AuxiliarySyncErrorBanner(
+    warehousesError: String? = null,
+    batchesError: String? = null,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val whMsg = warehousesError?.trim()?.takeIf { it.isNotEmpty() }
+    val batchMsg = batchesError?.trim()?.takeIf { it.isNotEmpty() }
+    if (whMsg == null && batchMsg == null) return
+
+    val title = when {
+        whMsg != null && batchMsg != null -> "Warehouses & Expiry Batches Unavailable"
+        whMsg != null -> "Warehouses Failed to Load"
+        else -> "Batches & Expiry Lots Failed to Load"
+    }
+    val detail = buildList {
+        if (whMsg != null) add("Warehouses: $whMsg")
+        if (batchMsg != null) add("Batches: $batchMsg")
+    }.joinToString(" · ")
+
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        shape = ErpTokens.CardShape,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("auxiliary_sync_error_banner"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = title,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(
+                onClick = onRetry,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("auxiliary_sync_error_retry_button"),
+            ) {
+                Text(
+                    text = "Retry",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SyncErrorStateCard(
+    title: String,
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    ErpCard(
+        containerColor = MaterialTheme.colorScheme.errorContainer,
+        borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+        contentPadding = PaddingValues(20.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("screen_error_state_card"),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = title,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(30.dp),
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                textAlign = TextAlign.Center,
+            )
+            ErpPrimaryButton(
+                onClick = onRetry,
+                modifier = Modifier.testTag("screen_error_retry_button"),
+            ) {
+                Text("Retry")
+            }
+        }
+    }
+}
+

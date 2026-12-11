@@ -68,9 +68,15 @@ import com.example.data.model.CountVarianceStatus
 import com.example.data.model.InventoryItem
 import com.example.data.model.StockBatch
 import com.example.ui.theme.AmberShortage
+import com.example.ui.theme.BrandAccent
+import com.example.ui.theme.BrandPrimary
+import com.example.ui.theme.BrandSuccess
+import com.example.ui.theme.BrandWarning
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.DisplayDensity
 import com.example.ui.theme.EmeraldSync
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalDisplayDensity
 import com.example.ui.theme.LocalErpSemanticColors
 import com.example.ui.theme.SignalOrange
@@ -87,15 +93,6 @@ import com.example.util.VarianceTornadoEntry
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-
-private val ChartPalette = listOf(
-    SlateCobalt,
-    EmeraldSync,
-    SignalOrange,
-    AmberShortage,
-    Color(0xFF7C3AED),
-    Color(0xFF0891B2),
-)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -124,10 +121,7 @@ fun AuditCompletionDonutCard(
     val pendingColor = MaterialTheme.colorScheme.outline
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("dashboard_physical_count_card"),
@@ -138,8 +132,7 @@ fun AuditCompletionDonutCard(
             val strokeDp = if (narrowPhone) 13.dp else 16.dp
 
             Column(
-                modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // Header row
                 Row(
@@ -398,10 +391,7 @@ fun WarehouseDistributionBarCard(
         warehouses.maxOfOrNull { maxOf(it.closingUnits, it.countedUnits) }?.coerceAtLeast(1.0) ?: 1.0
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("dashboard_warehouses_card"),
@@ -413,10 +403,8 @@ fun WarehouseDistributionBarCard(
             val labelTextColor = MaterialTheme.colorScheme.onSurfaceVariant
 
             Column(
-                modifier = Modifier
-                    .padding(10.dp)
-                    .testTag("dashboard_warehouse_chart"),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("dashboard_warehouse_chart"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -649,17 +637,13 @@ fun DailyAuditTrendChartCard(
     }
     val selectedPoint = trendPoints.getOrNull(selectedIdx)
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("dashboard_trend_chart_card"),
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -920,17 +904,13 @@ fun DivergingVarianceTornadoCard(
     val trackBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val centerAxisColor = MaterialTheme.colorScheme.outline
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("dashboard_variance_tornado_card"),
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1125,10 +1105,7 @@ fun CategoryBreakdownCard(
 
     val barProgress = 1f
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("dashboard_category_chart"),
@@ -1139,8 +1116,7 @@ fun CategoryBreakdownCard(
             val trackBg = MaterialTheme.colorScheme.surfaceContainerHigh
 
             Column(
-                modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1363,10 +1339,7 @@ fun BatchExpiryHealthCard(
         )
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
         modifier = modifier.fillMaxWidth(),
     ) {
         BoxWithConstraints {
@@ -1375,8 +1348,7 @@ fun BatchExpiryHealthCard(
             val emptyTrack = MaterialTheme.colorScheme.surfaceContainerHigh
 
             Column(
-                modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1391,8 +1363,8 @@ fun BatchExpiryHealthCard(
                         Icon(
                             imageVector = Icons.Rounded.Science,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(ErpTokens.IconInline),
                         )
                         Column {
                             Text(
@@ -1610,11 +1582,13 @@ private data class QuadBatchSegment(
 @Composable
 fun MiniReconciliationBar(
     item: InventoryItem,
+    blindCountMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDisplayDensity.current
     val isCompact = density == DisplayDensity.COMPACT
     val semantic = LocalErpSemanticColors.current
+    val maskSystemBalance = blindCountMode && !item.isCounted
     val fractions = remember(item.inStockQty, item.physicalCountQty) {
         DashboardAnalyticsUtils.computeMiniReconciliationFractions(
             closingQty = item.inStockQty,
@@ -1652,8 +1626,8 @@ fun MiniReconciliationBar(
                 cornerRadius = radius,
             )
 
-            // ERP Closing ghost bar
-            if (item.inStockQty > 0.0) {
+            // ERP Closing ghost bar (hidden in blind mode while uncounted)
+            if (!maskSystemBalance && item.inStockQty > 0.0) {
                 drawRoundRect(
                     color = closingGhostColor,
                     size = Size((size.width * fractions.closingFraction).coerceAtLeast(4.dp.toPx()), hPx),
@@ -1661,15 +1635,17 @@ fun MiniReconciliationBar(
                 )
             }
 
-            // Physical count (or Closing if uncounted) foreground bar
-            val fillFrac = fractions.physicalFraction ?: fractions.closingFraction
-            val hasFill = if (item.isCounted) (item.physicalCountQty ?: 0.0) > 0.0 else item.inStockQty > 0.0
-            if (hasFill) {
-                drawRoundRect(
-                    color = barColor,
-                    size = Size((size.width * fillFrac).coerceAtLeast(4.dp.toPx()), hPx),
-                    cornerRadius = radius,
-                )
+            // Physical count (or Closing if uncounted & not blind) foreground bar
+            if (!maskSystemBalance || item.isCounted) {
+                val fillFrac = fractions.physicalFraction ?: fractions.closingFraction
+                val hasFill = if (item.isCounted) (item.physicalCountQty ?: 0.0) > 0.0 else item.inStockQty > 0.0
+                if (hasFill) {
+                    drawRoundRect(
+                        color = barColor,
+                        size = Size((size.width * fillFrac).coerceAtLeast(4.dp.toPx()), hPx),
+                        cornerRadius = radius,
+                    )
+                }
             }
 
             // ERP Closing vertical tick marker when counted
@@ -1691,6 +1667,8 @@ fun MiniReconciliationBar(
                 100
             }
             "Physical ${pct}% of Closing"
+        } else if (maskSystemBalance) {
+            "Blind mode · Awaiting physical count"
         } else {
             "Closing ${formatDisplayQty(item.inStockQty)} ${item.uom} · Awaiting count"
         }
@@ -1724,6 +1702,17 @@ fun ItemDistributionVisualBar(
     }
     if (segments.isEmpty()) return
 
+    val semantic = LocalErpSemanticColors.current
+    val chartPalette = remember(semantic) {
+        listOf(
+            semantic.primary,
+            semantic.success,
+            semantic.accent,
+            semantic.warning,
+            semantic.chartSkyDeep,
+            semantic.chartCobaltDeep,
+        )
+    }
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val total = remember(segments) { segments.sumOf { it.quantity }.coerceAtLeast(1.0) }
 
@@ -1768,7 +1757,7 @@ fun ItemDistributionVisualBar(
             val usableWidth = (size.width - gapPx * (segments.size - 1)).coerceAtLeast(1f)
             var currentX = 0f
             segments.forEachIndexed { idx, seg ->
-                val segColor = ChartPalette[idx % ChartPalette.size]
+                val segColor = chartPalette[idx % chartPalette.size]
                 val segW = (seg.quantity / total).toFloat() * usableWidth
                 if (segW > 0f) {
                     drawRoundRect(
@@ -1788,7 +1777,7 @@ fun ItemDistributionVisualBar(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             segments.forEachIndexed { idx, seg ->
-                val segColor = ChartPalette[idx % ChartPalette.size]
+                val segColor = chartPalette[idx % chartPalette.size]
                 Surface(
                     color = segColor.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(8.dp),

@@ -28,13 +28,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -81,10 +81,15 @@ import com.example.data.model.LocationCountBreakdown
 import com.example.data.model.MessageTagPriority
 import com.example.data.model.StockBatch
 import com.example.ui.theme.DisplayDensity
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDisplayDensity
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.ui.theme.tabularMono
+import com.example.util.AuditAndMergeUtils
 import com.example.util.ItemShareFormatter
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import com.example.util.QuantityAndSortUtils.formatSignedDisplayQty
@@ -121,10 +126,11 @@ fun ItemDetailScreen(
     val maskSystemBalance = blindCountMode && !item.isCounted
     val (varBg, varFg) = varianceColors(item.varianceStatus)
     val semantic = LocalErpSemanticColors.current
+    val layout = rememberErpLayoutMetrics()
     val isCompact = LocalDisplayDensity.current == DisplayDensity.COMPACT
-    val horizontalPad = 8.dp
-    val cardPad = 10.dp
-    val sectionGap = 8.dp
+    val horizontalPad = layout.screenHorizontalPad
+    val cardPad = layout.cardPad
+    val sectionGap = layout.sectionGap
     val resolvedUom = item.uom.ifBlank { "pcs" }
 
     val warehouseTotals = remember(batches, item.warehouseName) {
@@ -140,13 +146,14 @@ fun ItemDetailScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             Column {
                 TopAppBar(
-                    expandedHeight = 52.dp,
+                    expandedHeight = 60.dp,
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
+                        containerColor = MaterialTheme.colorScheme.surface,
                     ),
                     navigationIcon = {
                         IconButton(
@@ -224,15 +231,15 @@ fun ItemDetailScreen(
                         modifier = Modifier.testTag("item_detail_share_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Share,
+                            imageVector = Icons.Rounded.Share,
                             contentDescription = "Share item detail",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(ErpTokens.IconStandard),
                         )
                     }
                 },
             )
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             }
         },
         modifier = modifier,
@@ -248,20 +255,18 @@ fun ItemDetailScreen(
                     .widthIn(max = 840.dp)
                     .fillMaxSize()
                     .testTag("item_detail_screen"),
-                contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 32.dp),
+                contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = layout.screenTopPad, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(sectionGap),
             ) {
                 // 1. Compact Reconciliation Summary Card (Single-row 3-metric strip + Good/Damaged + Count CTA)
                 item(key = "reconciliation_summary", contentType = "summary_card") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ErpCard(
+                        contentPadding = PaddingValues(cardPad),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(cardPad),
-                            verticalArrangement = Arrangement.spacedBy(if (isCompact) 7.dp else 9.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -373,6 +378,76 @@ fun ItemDetailScreen(
                                 }
                             }
 
+                            if (!maskSystemBalance && item.isLowStockForReorder) {
+                                Surface(
+                                    color = semantic.shortBg,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, semantic.shortFg.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("detail_low_stock_banner"),
+                                ) {
+                                    Text(
+                                        text = "LOW STOCK REORDER ALERT · ${formatDisplayQty(item.effectiveStockForReorder)} $resolvedUom below Min Order ${formatDisplayQty(item.minOrderQty)} $resolvedUom",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).tabularMono(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = semantic.shortFg,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+
+                            if (!maskSystemBalance && item.recountRequired) {
+                                Surface(
+                                    color = semantic.recountBg,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, semantic.recountBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("detail_recount_required_banner"),
+                                ) {
+                                    Text(
+                                        text = "RECOUNT REQUIRED · Variance exceeds workspace tolerance (${formatDisplayQty(item.variancePct ?: 0.0)}%)",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).tabularMono(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = semantic.recountFg,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    )
+                                }
+                            } else if (!maskSystemBalance && item.recountVerifiedByName.isNotBlank()) {
+                                Surface(
+                                    color = semantic.matchBg,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Recount Verified & Approved by ${item.recountVerifiedByName}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = semantic.matchFg,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+
+                            if (!maskSystemBalance && item.hasVariance && item.varianceReason.isNotBlank()) {
+                                Surface(
+                                    color = varBg.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("detail_variance_reason_card"),
+                                ) {
+                                    Text(
+                                        text = "Variance Reason: ${item.varianceReason}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = varFg,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+
                             if (item.packageSummary.isNotBlank()) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -409,26 +484,23 @@ fun ItemDetailScreen(
                                 )
                             }
 
-                            Button(
+                            ErpPrimaryButton(
                                 onClick = { onCountItem(item) },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(42.dp)
                                     .testTag("detail_count_this_item_button"),
                             ) {
                                 Icon(
                                     imageVector = if (isSessionLocked) Icons.Rounded.Lock else Icons.AutoMirrored.Rounded.FactCheck,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(ErpTokens.IconInline),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = if (isSessionLocked) "View Count (Locked)" else "Count Stock",
                                     style = MaterialTheme.typography.labelLarge,
                                     maxLines = 1,
-                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
@@ -437,15 +509,13 @@ fun ItemDetailScreen(
 
                 // 2. Compact 2-Column Specification & Planning Quantities Grid
                 item(key = "master_identification", contentType = "specs_grid") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ErpCard(
+                        contentPadding = PaddingValues(cardPad),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(cardPad),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -477,6 +547,7 @@ fun ItemDetailScreen(
                                 "Qty per Pkg" to "${formatDisplayQty(item.qtyOfPkg)} $resolvedUom (${formatDisplayQty(item.packageCount)} pkg)",
                                 "Warehouse" to primaryWarehouseLabel,
                                 "ABC Priority" to "Class ${item.resolvedAbcClass.code} · ${item.resolvedAbcClass.cadenceLabel}",
+                                "Min Order Qty" to if (item.minOrderQty > 0.0) "${formatDisplayQty(item.minOrderQty)} $resolvedUom" else "Not set",
                             )
 
                             specPairs.chunked(2).forEach { pairRow ->
@@ -549,15 +620,13 @@ fun ItemDetailScreen(
 
                 // 3. Compact Sub-Tables for Locations & Batches / Lots
                 item(key = "warehouse_and_batch_breakdown", contentType = "sub_tables") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ErpCard(
+                        contentPadding = PaddingValues(cardPad),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(cardPad),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -701,9 +770,7 @@ fun ItemDetailScreen(
                                 onClick = { onViewHistory(item) },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .testTag("detail_view_history_button"),
+                                modifier = Modifier.testTag("detail_view_history_button"),
                             ) {
                                 Text(
                                     text = "View All History",
@@ -717,17 +784,14 @@ fun ItemDetailScreen(
 
                 if (itemHistory.isEmpty()) {
                     item(key = "recent_history_empty", contentType = "empty_state") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        ErpCard(
+                            contentPadding = PaddingValues(cardPad),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
                                 text = "No physical count audits recorded yet for this SKU.",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp),
                             )
                         }
                     }
@@ -781,6 +845,8 @@ fun ItemDetailScreen(
         ModalBottomSheet(
             onDismissRequest = { showShareSheet = false },
             sheetState = sheetState,
+            shape = ErpTokens.BottomSheetShape,
+            containerColor = MaterialTheme.colorScheme.surface,
             modifier = Modifier.testTag("item_share_sheet"),
         ) {
             Column(
@@ -844,25 +910,25 @@ fun ItemDetailScreen(
                             }
                         }
                     },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ErpTokens.ButtonShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(ErpTokens.ButtonHeight)
                         .testTag("share_item_external_button"),
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Share,
+                        imageVector = Icons.Rounded.Share,
                         contentDescription = null,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(ErpTokens.IconInline),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Share Externally (WhatsApp / Email)",
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
 
-                Button(
+                ErpPrimaryButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onShareToTeamChat(item, teamChatText, suggestedTag) {
@@ -873,21 +939,19 @@ fun ItemDetailScreen(
                         }
                     },
                     enabled = !isMutating,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
                         .testTag("share_item_team_chat_button"),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Forum,
                         contentDescription = null,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(ErpTokens.IconInline),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (isMutating) "Posting…" else "Post to Team Chat",
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
@@ -975,7 +1039,9 @@ private fun CompactDetailBatchesTable(
     batches: List<StockBatch>,
     defaultUom: String,
 ) {
-    val totalBatchSum = remember(batches) { roundQty3(batches.sumOf { it.quantity }) }
+    val sortedBatches = remember(batches) { AuditAndMergeUtils.sortBatchesFefo(batches) }
+    val primaryFefoBatchId = remember(sortedBatches) { AuditAndMergeUtils.findPrimaryFefoBatchId(sortedBatches) }
+    val totalBatchSum = remember(sortedBatches) { roundQty3(sortedBatches.sumOf { it.quantity }) }
     val semantic = LocalErpSemanticColors.current
     Column(
         modifier = Modifier
@@ -1015,14 +1081,19 @@ private fun CompactDetailBatchesTable(
             )
         }
         HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
-        batches.forEachIndexed { idx, lot ->
+        sortedBatches.forEachIndexed { idx, lot ->
+            val isPrimaryFefo = lot.id == primaryFefoBatchId
             val (expBg, expFg) = when (lot.expiryStatus) {
                 BatchExpiryStatus.EXPIRED -> semantic.overageBg to semantic.overageFg
                 BatchExpiryStatus.EXPIRING_SOON -> semantic.shortBg to semantic.shortFg
                 BatchExpiryStatus.VALID -> semantic.matchBg to semantic.matchFg
                 BatchExpiryStatus.NO_EXPIRY -> semantic.pendingBg to semantic.pendingFg
             }
-            val rowBg = if (idx % 2 == 0) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainerLow
+            val rowBg = when {
+                isPrimaryFefo -> semantic.fefoBg.copy(alpha = 0.45f)
+                idx % 2 == 0 -> MaterialTheme.colorScheme.surface
+                else -> MaterialTheme.colorScheme.surfaceContainerLow
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1031,7 +1102,10 @@ private fun CompactDetailBatchesTable(
                     .background(rowBg)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
-                Column(modifier = Modifier.weight(1.15f)) {
+                Column(
+                    modifier = Modifier.weight(1.15f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
                         text = lot.batchNumber,
                         style = MaterialTheme.typography.labelMedium.copy(
@@ -1042,6 +1116,22 @@ private fun CompactDetailBatchesTable(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (isPrimaryFefo) {
+                        Surface(
+                            color = semantic.fefoBg,
+                            shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier.testTag("detail_fefo_use_first_${lot.id}"),
+                        ) {
+                            Text(
+                                text = "USE FIRST (FEFO)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = semantic.fefoFg,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
                     if (lot.warehouseName.isNotBlank()) {
                         Text(
                             text = lot.warehouseName,
@@ -1099,7 +1189,7 @@ private fun CompactDetailBatchesTable(
                     }
                 }
             }
-            if (idx < batches.lastIndex) {
+            if (idx < sortedBatches.lastIndex) {
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
             }
         }
@@ -1113,7 +1203,7 @@ private fun CompactDetailBatchesTable(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "TOTAL BATCHES (${batches.size})",
+                text = "TOTAL BATCHES (${sortedBatches.size})",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,

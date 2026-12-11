@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -48,17 +47,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AbcPriorityClass
-import com.example.ui.theme.AmberShortage
-import com.example.ui.theme.AmberShortageSoft
-import com.example.ui.theme.CrimsonAlert
-import com.example.ui.theme.CrimsonSoft
-import com.example.ui.theme.DisplayDensity
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSync
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.LocalDisplayDensity
-import com.example.ui.theme.SlateCobalt
-import com.example.ui.theme.SlateMist
+import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.rememberErpLayoutMetrics
 
 private data class GuideTopic(
     val stepNumber: Int,
@@ -78,8 +73,8 @@ fun UserGuideScreen(
     onOpenTeamChat: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val isCompact = LocalDisplayDensity.current == DisplayDensity.COMPACT
-    val horizontalPad = if (isCompact) 12.dp else 16.dp
+    val layout = rememberErpLayoutMetrics()
+    val semantic = LocalErpSemanticColors.current
 
     val topics = listOf(
         GuideTopic(
@@ -88,8 +83,8 @@ fun UserGuideScreen(
             title = "ERP Closing Balance vs. Physical Count",
             subtitle = "Understand what comes from MS Access and what you count on mobile",
             icon = Icons.Rounded.Inventory2,
-            accentBg = SlateMist,
-            accentFg = SlateCobalt,
+            accentBg = semantic.infoBg,
+            accentFg = semantic.infoFg,
             exampleBox = "Example: ERP Bal = 1,000 pcs · Physical Count = 995 pcs → -5 Short",
             steps = listOf(
                 "MS Access (sync.py) automatically updates SKU codes, item names, specifications, units, and ERP Closing Balances.",
@@ -103,8 +98,8 @@ fun UserGuideScreen(
             title = "Carton, Bag, Drum & Bundle Calculator",
             subtitle = "Count sealed packages quickly without doing mental math",
             icon = Icons.Rounded.Calculate,
-            accentBg = EmeraldSoft,
-            accentFg = EmeraldSync,
+            accentBg = semantic.matchBg,
+            accentFg = semantic.matchFg,
             exampleBox = "Formula: (Qty per Pkg × No. of Pkgs) + Loose = Total\n300 pcs/Ctn × 2 Ctns + 15 Loose = 615 pcs",
             steps = listOf(
                 "Pick the package unit (Ctn, Bag, Drum, Bundle, Box, Roll, Pallet, or Pcs).",
@@ -118,8 +113,8 @@ fun UserGuideScreen(
             title = "Batch/Lot & Location-Wise Counting",
             subtitle = "Track stock across multiple racks, depots, and expiry dates",
             icon = Icons.Rounded.Science,
-            accentBg = AmberShortageSoft,
-            accentFg = AmberShortage,
+            accentBg = semantic.shortBg,
+            accentFg = semantic.shortFg,
             exampleBox = "Example: Rack A1 (400 pcs) + Rack B2 (200 pcs) → Auto-sum = 600 pcs",
             steps = listOf(
                 "Switch to Batch / Lot Mode when counting raw materials or chemicals with lot numbers, manufacture dates, or expiry dates (or Received Date when no expiry exists).",
@@ -133,8 +128,8 @@ fun UserGuideScreen(
             title = "Good Usable vs. Damaged / Hold Stock",
             subtitle = "Separate salable stock from leaked, torn, or expired units",
             icon = Icons.Rounded.WarningAmber,
-            accentBg = CrimsonSoft,
-            accentFg = CrimsonAlert,
+            accentBg = semantic.overageBg,
+            accentFg = semantic.overageFg,
             exampleBox = "Example: Total Counted = 100 pcs → 92 Good Usable + 8 Damaged / Quarantine",
             steps = listOf(
                 "Inside the Count Stock sheet, enable the Good vs. Damaged Split section whenever you find damaged bags, leaking drums, or expired stock.",
@@ -148,7 +143,7 @@ fun UserGuideScreen(
             title = "Count Sessions, Blind Mode & ABC Priority",
             subtitle = "Structured stocktakes with cycle-count frequency classes",
             icon = Icons.Rounded.AssignmentTurnedIn,
-            accentBg = MaterialTheme.colorScheme.primaryContainer,
+            accentBg = semantic.primaryLight,
             accentFg = MaterialTheme.colorScheme.primary,
             exampleBox = "ABC Cadence: Class A = Weekly · Class B = Monthly · Class C = Quarterly",
             steps = listOf(
@@ -163,8 +158,8 @@ fun UserGuideScreen(
             title = "Offline Queue & Team Chat (@ Tagging)",
             subtitle = "Zero lost counts in Wi-Fi dead zones + instant SKU discussions",
             icon = Icons.Rounded.CloudOff,
-            accentBg = SlateMist,
-            accentFg = SlateCobalt,
+            accentBg = semantic.infoBg,
+            accentFg = semantic.infoFg,
             exampleBox = "In Team Chat: type @AER00001 or tap \"Tag SKU\" to attach live stock & count snapshot",
             steps = listOf(
                 "Watch the status banner under the top bar: Green means all synced; Blue shows uploads in progress; Amber/Red shows how many counts are safely queued on your phone offline.",
@@ -184,18 +179,21 @@ fun UserGuideScreen(
             modifier = Modifier
                 .widthIn(max = 840.dp)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 6.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
+            contentPadding = PaddingValues(
+                start = layout.screenHorizontalPad,
+                end = layout.screenHorizontalPad,
+                top = layout.screenTopPad,
+                bottom = 96.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(layout.elementGap),
         ) {
             item(key = "guide_intro", contentType = "guide_intro") {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                ErpCard(
+                    containerColor = semantic.primaryLight,
+                    borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
@@ -204,7 +202,7 @@ fun UserGuideScreen(
                         ) {
                             Surface(
                                 color = MaterialTheme.colorScheme.primary,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ErpTokens.ButtonShape,
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
@@ -255,14 +253,10 @@ fun UserGuideScreen(
             }
 
             item(key = "guide_quick_actions", contentType = "guide_actions") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                ErpCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
@@ -274,12 +268,10 @@ fun UserGuideScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Button(
+                            ErpPrimaryButton(
                                 onClick = onOpenStockCount,
-                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(44.dp)
                                     .testTag("guide_open_count_button"),
                             ) {
                                 Icon(
@@ -290,12 +282,10 @@ fun UserGuideScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Go to Count")
                             }
-                            Button(
+                            ErpSecondaryButton(
                                 onClick = onOpenTeamChat,
-                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(44.dp)
                                     .testTag("guide_open_chat_button"),
                             ) {
                                 Icon(
@@ -316,16 +306,12 @@ fun UserGuideScreen(
 
 @Composable
 private fun GuideTopicCard(topic: GuideTopic) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+    ErpCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("user_guide_topic_${topic.stepNumber}"),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -334,7 +320,7 @@ private fun GuideTopicCard(topic: GuideTopic) {
             ) {
                 Surface(
                     color = topic.accentBg,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ErpTokens.ButtonShape,
                 ) {
                     Icon(
                         imageVector = topic.icon,
@@ -348,7 +334,7 @@ private fun GuideTopicCard(topic: GuideTopic) {
                 Column(modifier = Modifier.weight(1f)) {
                     Surface(
                         color = topic.accentBg.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(6.dp),
+                        shape = ErpTokens.ChipShape,
                     ) {
                         Text(
                             text = "STEP ${topic.stepNumber} · ${topic.badge}",
@@ -405,8 +391,8 @@ private fun GuideTopicCard(topic: GuideTopic) {
             }
 
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = ErpTokens.ButtonShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
@@ -414,7 +400,7 @@ private fun GuideTopicCard(topic: GuideTopic) {
                     style = MaterialTheme.typography.labelMedium,
                     fontFamily = JetBrainsMonoFontFamily,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 )
             }
         }
@@ -463,12 +449,12 @@ fun ContextualHelpDialog(
             ),
         )
         AppDestination.TEAM_CHAT -> ContextualTipContent(
-            title = "Team Chat & @ Tagging Help",
+            title = "Team Chat & Scanned Docs Help",
             icon = Icons.Rounded.Forum,
             tips = listOf(
                 "Type @ followed by a SKU or item name (e.g., @AER00001) or tap Tag SKU to attach live ERP and Count figures to your message.",
                 "Choose a Priority tag (Note, Shortage Alert, Expiry Warning, Urgent) so warehouse leads spot critical issues fast.",
-                "Tap any tagged SKU chip inside a message to jump straight to that item's full details.",
+                "Switch to Scanned Docs or tap the Scan icon in the composer to capture/upload documents, crop/rotate/filter them, and attach private item checklists.",
             ),
         )
         AppDestination.ITEM_SETUP -> ContextualTipContent(
@@ -491,6 +477,8 @@ fun ContextualHelpDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = ErpTokens.DialogShape,
+        containerColor = MaterialTheme.colorScheme.surface,
         icon = {
             Icon(
                 imageVector = content.icon,
@@ -527,7 +515,7 @@ fun ContextualHelpDialog(
             }
         },
         confirmButton = {
-            Button(
+            ErpPrimaryButton(
                 onClick = {
                     onDismiss()
                     onOpenFullGuide()
@@ -540,7 +528,10 @@ fun ContextualHelpDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("context_help_close_button"),
+                shape = ErpTokens.ButtonShape,
+                modifier = Modifier
+                    .heightIn(min = ErpTokens.ButtonHeight)
+                    .testTag("context_help_close_button"),
             ) {
                 Text("Got it")
             }

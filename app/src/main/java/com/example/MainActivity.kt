@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.notifications.WeeklyStockReminderManager
 import com.example.ui.auth.AuthScreen
 import com.example.ui.inventory.StockSyncHome
+import com.example.ui.theme.HighContrastPreferences
 import com.example.ui.theme.StockSyncTheme
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -55,7 +56,8 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         setContent {
-            StockSyncTheme {
+            val initialHighContrast = HighContrastPreferences.load(LocalContext.current)
+            StockSyncTheme(highContrastMode = initialHighContrast) {
                 AppNavigation(
                     requestedDestinationName = requestedDestinationName,
                     requestedDestinationNonce = requestedDestinationNonce,
@@ -72,16 +74,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeDeepLinkIntent(intent: Intent?) {
-        val target = intent?.getStringExtra(WeeklyStockReminderManager.EXTRA_START_DESTINATION)
+        val rawTarget = intent?.getStringExtra(WeeklyStockReminderManager.EXTRA_START_DESTINATION)
             ?: if (intent?.action == WeeklyStockReminderManager.ACTION_OPEN_STOCK_COUNT) {
                 WeeklyStockReminderManager.DESTINATION_STOCK_COUNT
             } else {
                 null
             }
-        if (!target.isNullOrBlank()) {
+        val target = rawTarget?.takeIf { it in ALLOWED_DEEP_LINK_DESTINATIONS }
+        if (target != null) {
             requestedDestinationName = target
             requestedDestinationNonce += 1
         }
+    }
+
+    companion object {
+        private val ALLOWED_DEEP_LINK_DESTINATIONS = setOf(
+            WeeklyStockReminderManager.DESTINATION_STOCK_COUNT,
+        )
     }
 }
 
@@ -125,14 +134,14 @@ fun AppNavigation(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "Firebase Configuration Missing",
+                        text = "Application Configuration Incomplete",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = "This APK was built without google-services.json. Add GOOGLE_SERVICES_JSON and DEBUG_KEYSTORE_BASE64 in your GitHub repository Secrets and re-run the release workflow.",
+                        text = "Required backend configuration is unavailable in this build. Please reinstall the verified release or contact your workspace administrator.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,

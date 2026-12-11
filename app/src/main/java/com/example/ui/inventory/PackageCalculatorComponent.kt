@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,19 +48,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSync
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalErpSemanticColors
 import com.example.util.QuantityAndSortUtils.PACKAGE_TYPE_OPTIONS
+import com.example.util.QuantityAndSortUtils.PackageCalcMode
 import com.example.util.QuantityAndSortUtils.PackageLineInput
 import com.example.util.QuantityAndSortUtils.calculateMultiLinePackageTotal
 import com.example.util.QuantityAndSortUtils.defaultPackageTypeForUom
@@ -68,21 +75,26 @@ import com.example.util.QuantityAndSortUtils.formatMultiLinePackageBreakdownSumm
 import com.example.util.QuantityAndSortUtils.formatPackageFormulaBanner
 import com.example.util.QuantityAndSortUtils.formatPackageLineShort
 import com.example.util.QuantityAndSortUtils.formatQty
+import com.example.util.QuantityAndSortUtils.formatReverseWeightFormulaBanner
 import com.example.util.QuantityAndSortUtils.parseDecimalOrNull
 import com.example.util.QuantityAndSortUtils.sanitizeDecimalInput
 
 private data class PackageCalcLineDraft(
     val id: Int,
     val pkgType: String,
-    val unitsPerPkgText: String,
+    val mode: PackageCalcMode = PackageCalcMode.BY_UNIT_WEIGHT,
+    val unitsPerPkgText: String = "",
     val pkgCountText: String = "",
     val looseQtyText: String = "",
+    val totalWeightText: String = "",
 ) {
     fun toInput(): PackageLineInput = PackageLineInput(
         pkgType = pkgType,
         unitsPerPkg = parseDecimalOrNull(unitsPerPkgText) ?: 0.0,
         pkgCount = parseDecimalOrNull(pkgCountText) ?: 0.0,
         looseQty = parseDecimalOrNull(looseQtyText) ?: 0.0,
+        mode = mode,
+        totalWeightQty = parseDecimalOrNull(totalWeightText) ?: 0.0,
     )
 }
 
@@ -119,11 +131,13 @@ fun PackageMultiplierCalculator(
 
     var nextLineId by remember(itemKey) { mutableIntStateOf(2) }
     var activeLineIndex by remember(itemKey) { mutableIntStateOf(0) }
+    var defaultCalcMode by remember(itemKey) { mutableStateOf(PackageCalcMode.BY_UNIT_WEIGHT) }
     val lines = remember(itemKey) {
         mutableStateListOf(
             PackageCalcLineDraft(
                 id = 1,
                 pkgType = defaultType,
+                mode = PackageCalcMode.BY_UNIT_WEIGHT,
                 unitsPerPkgText = formatQty(sanitizedDefaultUnits),
             )
         )
@@ -136,6 +150,7 @@ fun PackageMultiplierCalculator(
                 PackageCalcLineDraft(
                     id = 1,
                     pkgType = defaultType,
+                    mode = defaultCalcMode,
                     unitsPerPkgText = formatQty(sanitizedDefaultUnits),
                 )
             )
@@ -164,7 +179,7 @@ fun PackageMultiplierCalculator(
     val activeInputs = parsedLines.filter { it.isActive }
     val hasActiveCalculation = activeInputs.isNotEmpty()
     val hasAnyTypedValue = lines.size > 1 || lines.any {
-        it.pkgCountText.isNotEmpty() || it.looseQtyText.isNotEmpty()
+        it.pkgCountText.isNotEmpty() || it.looseQtyText.isNotEmpty() || it.totalWeightText.isNotEmpty()
     }
     val grandTotal = if (hasActiveCalculation) {
         calculateMultiLinePackageTotal(activeInputs)
@@ -172,7 +187,9 @@ fun PackageMultiplierCalculator(
         0.0
     }
     val safeActiveIndex = activeLineIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
-    val activeChipType = lines.getOrNull(safeActiveIndex)?.pkgType ?: defaultType
+    val activeDraft = lines.getOrNull(safeActiveIndex)
+    val activeChipType = activeDraft?.pkgType ?: defaultType
+    val activeCalcMode = activeDraft?.mode ?: defaultCalcMode
 
     val displayUomTitle = remember(displayUom) {
         displayUom.replaceFirstChar { ch ->
@@ -182,30 +199,45 @@ fun PackageMultiplierCalculator(
 
     val singleLineBanner = if (activeInputs.size == 1) {
         val single = activeInputs.first()
-        formatPackageFormulaBanner(
-            unitsPerPkg = single.unitsPerPkg,
-            pkgCount = single.pkgCount,
-            pkgType = single.pkgType,
-            looseQty = single.looseQty,
-            uom = displayUom,
-            total = single.lineTotal,
-        )
+        if (single.mode == PackageCalcMode.BY_TOTAL_WEIGHT) {
+            formatReverseWeightFormulaBanner(
+                totalWeightQty = single.totalWeightQty,
+                pkgCount = single.pkgCount,
+                pkgType = single.pkgType,
+                uom = displayUom,
+            )
+        } else {
+            formatPackageFormulaBanner(
+                unitsPerPkg = single.unitsPerPkg,
+                pkgCount = single.pkgCount,
+                pkgType = single.pkgType,
+                looseQty = single.looseQty,
+                uom = displayUom,
+                total = single.lineTotal,
+            )
+        }
     } else {
         val firstDraft = lines.firstOrNull()
-        val uText = firstDraft?.unitsPerPkgText?.ifBlank { "1" } ?: "1"
         val tText = firstDraft?.pkgType ?: defaultType
-        "($uText × 0 $tText) + 0 Loose = 0 $displayUom"
+        if (activeCalcMode == PackageCalcMode.BY_TOTAL_WEIGHT) {
+            "0 $displayUomTitle ÷ 0 $tText = Avg — / $tText"
+        } else {
+            val uText = firstDraft?.unitsPerPkgText?.ifBlank { "1" } ?: "1"
+            "($uText × 0 $tText) + 0 Loose = 0 $displayUomTitle"
+        }
     }
 
+    val semantic = LocalErpSemanticColors.current
+
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (compact) 0.35f else 0.45f),
-        shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = if (compact) ErpTokens.ButtonShape else ErpTokens.CardShape,
         border = BorderStroke(
             width = 1.dp,
             color = if (hasActiveCalculation) {
-                EmeraldSync.copy(alpha = 0.45f)
+                semantic.success.copy(alpha = 0.45f)
             } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                MaterialTheme.colorScheme.outline
             },
         ),
         modifier = modifier
@@ -250,6 +282,7 @@ fun PackageMultiplierCalculator(
                                 PackageCalcLineDraft(
                                     id = 1,
                                     pkgType = defaultType,
+                                    mode = defaultCalcMode,
                                     unitsPerPkgText = formatQty(sanitizedDefaultUnits),
                                 )
                             )
@@ -268,6 +301,64 @@ fun PackageMultiplierCalculator(
                         Spacer(modifier = Modifier.width(3.dp))
                         Text("Clear", style = MaterialTheme.typography.labelSmall)
                     }
+                }
+            }
+
+            // Clean Compact Calculation Mode Toggle Pill Bar (By Ctn Weight vs By Total Weight)
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = ErpTokens.ButtonShape,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("${testTagPrefix}_mode_toggle"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    CalcModeTogglePill(
+                        title = "By Ctn Weight",
+                        subtitle = "Qty/Ctn × Ctns",
+                        selected = activeCalcMode == PackageCalcMode.BY_UNIT_WEIGHT,
+                        onClick = {
+                            defaultCalcMode = PackageCalcMode.BY_UNIT_WEIGHT
+                            val current = lines.getOrNull(safeActiveIndex)
+                            if (current != null) {
+                                val restoredUnits = current.unitsPerPkgText.ifBlank {
+                                    if (safeActiveIndex == 0) formatQty(sanitizedDefaultUnits) else ""
+                                }
+                                lines[safeActiveIndex] = current.copy(
+                                    mode = PackageCalcMode.BY_UNIT_WEIGHT,
+                                    unitsPerPkgText = restoredUnits,
+                                )
+                                emitFromLines()
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("${testTagPrefix}_mode_by_unit"),
+                    )
+                    CalcModeTogglePill(
+                        title = "By Total Weight",
+                        subtitle = "Total ÷ Ctns = Avg",
+                        selected = activeCalcMode == PackageCalcMode.BY_TOTAL_WEIGHT,
+                        onClick = {
+                            defaultCalcMode = PackageCalcMode.BY_TOTAL_WEIGHT
+                            val current = lines.getOrNull(safeActiveIndex)
+                            if (current != null) {
+                                lines[safeActiveIndex] = current.copy(
+                                    mode = PackageCalcMode.BY_TOTAL_WEIGHT,
+                                )
+                                emitFromLines()
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("${testTagPrefix}_mode_by_total"),
+                    )
                 }
             }
 
@@ -358,28 +449,33 @@ fun PackageMultiplierCalculator(
                         "${testTagPrefix}_loose_qty_input_$idx"
                     }
 
+                    val totalWeightFieldTag = if (idx == 0) {
+                        "${testTagPrefix}_total_weight_input"
+                    } else {
+                        "${testTagPrefix}_total_weight_input_$idx"
+                    }
+
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(
-                            alpha = if (safeActiveIndex == idx) 0.96f else 0.82f,
-                        ),
-                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = ErpTokens.ButtonShape,
                         border = BorderStroke(
                             width = 1.dp,
                             color = when {
-                                lineActive -> EmeraldSync.copy(alpha = 0.45f)
+                                lineActive -> semantic.success.copy(alpha = 0.45f)
                                 safeActiveIndex == idx && lines.size > 1 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                                else -> MaterialTheme.colorScheme.outline
                             },
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable { activeLineIndex = idx }
                             .testTag("${testTagPrefix}_line_$idx"),
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            // Line meta bar: Line #, Type dropdown pill, Subtotal, Delete button
+                            // Line meta bar: Line #, Type dropdown pill, Per-line mode chip, Subtotal, Delete button
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -387,7 +483,7 @@ fun PackageMultiplierCalculator(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Text(
                                         text = "Line ${idx + 1}",
@@ -396,33 +492,39 @@ fun PackageMultiplierCalculator(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Box {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                            shape = RoundedCornerShape(6.dp),
+                                        Box(
+                                            contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .heightIn(min = 28.dp)
+                                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                                .clip(RoundedCornerShape(6.dp))
                                                 .clickable {
                                                     activeLineIndex = idx
                                                     showTypeMenu = true
                                                 }
                                                 .testTag("${testTagPrefix}_line_type_$idx"),
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                                shape = RoundedCornerShape(6.dp),
+                                                modifier = Modifier.heightIn(min = 28.dp),
                                             ) {
-                                                Text(
-                                                    text = draft.pkgType,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                    contentDescription = "Choose package type for line ${idx + 1}",
-                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    modifier = Modifier.size(14.dp),
-                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                ) {
+                                                    Text(
+                                                        text = draft.pkgType,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                        contentDescription = "Choose package type for line ${idx + 1}",
+                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                         DropdownMenu(
@@ -450,6 +552,57 @@ fun PackageMultiplierCalculator(
                                             }
                                         }
                                     }
+
+                                    // Per-line quick mode switch chip so mixed multi-line entries are crystal clear
+                                    val isReverseLine = draft.mode == PackageCalcMode.BY_TOTAL_WEIGHT
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                            .clip(ErpTokens.ChipShape)
+                                            .clickable {
+                                                activeLineIndex = idx
+                                                val nextMode = if (isReverseLine) {
+                                                    PackageCalcMode.BY_UNIT_WEIGHT
+                                                } else {
+                                                    PackageCalcMode.BY_TOTAL_WEIGHT
+                                                }
+                                                defaultCalcMode = nextMode
+                                                val restoredUnits = if (nextMode == PackageCalcMode.BY_UNIT_WEIGHT && draft.unitsPerPkgText.isBlank() && idx == 0) {
+                                                    formatQty(sanitizedDefaultUnits)
+                                                } else {
+                                                    draft.unitsPerPkgText
+                                                }
+                                                lines[idx] = draft.copy(
+                                                    mode = nextMode,
+                                                    unitsPerPkgText = restoredUnits,
+                                                )
+                                                emitFromLines()
+                                            }
+                                            .testTag("${testTagPrefix}_line_mode_chip_$idx"),
+                                    ) {
+                                        Surface(
+                                            color = if (isReverseLine) semantic.primaryLight else MaterialTheme.colorScheme.surfaceContainerLow,
+                                            shape = ErpTokens.ChipShape,
+                                            border = BorderStroke(
+                                                width = 0.75.dp,
+                                                color = if (isReverseLine) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline,
+                                            ),
+                                            modifier = Modifier.heightIn(min = 28.dp),
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (isReverseLine) "Total÷Ctn" else "Wt×Ctn",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isReverseLine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
 
                                 Row(
@@ -457,8 +610,8 @@ fun PackageMultiplierCalculator(
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Surface(
-                                        color = if (lineActive) EmeraldSoft else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (lineActive) semantic.matchBg else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+                                        shape = ErpTokens.ChipShape,
                                         modifier = Modifier.testTag("${testTagPrefix}_line_subtotal_$idx"),
                                     ) {
                                         Text(
@@ -466,7 +619,7 @@ fun PackageMultiplierCalculator(
                                             style = MaterialTheme.typography.labelSmall,
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (lineActive) EmeraldSync else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (lineActive) semantic.matchFg else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                         )
                                     }
@@ -494,73 +647,164 @@ fun PackageMultiplierCalculator(
                                 }
                             }
 
-                            // Compact 46.dp input row: [Qty/Type] × [No. of Types] + [Loose]
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                CompactPackageDecimalField(
-                                    value = draft.unitsPerPkgText,
-                                    label = "Qty/${draft.pkgType}",
-                                    placeholder = if (idx == 0) formatQty(sanitizedDefaultUnits) else "0",
-                                    onFocus = { activeLineIndex = idx },
-                                    onValueChange = { raw ->
-                                        sanitizeDecimalInput(raw, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
-                                            lines[idx] = lines[idx].copy(unitsPerPkgText = clean)
-                                            emitFromLines()
-                                        }
-                                    },
+                            val countFieldLabel = when (draft.pkgType) {
+                                "Pcs" -> "Pcs"
+                                "Loose" -> "Qty"
+                                else -> "${draft.pkgType}s"
+                            }
+
+                            if (draft.mode == PackageCalcMode.BY_TOTAL_WEIGHT) {
+                                // Reverse / Average Weight Mode: [Total Weight / Qty] ÷ [Total Ctns / Drums] -> Avg: X / Ctn
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    CompactPackageDecimalField(
+                                        value = draft.totalWeightText,
+                                        label = "Total $displayUomTitle",
+                                        placeholder = "0.000",
+                                        onFocus = { activeLineIndex = idx },
+                                        onValueChange = { raw ->
+                                            sanitizeDecimalInput(raw, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
+                                                lines[idx] = lines[idx].copy(totalWeightText = clean)
+                                                emitFromLines()
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1.15f)
+                                            .testTag(totalWeightFieldTag),
+                                    )
+                                    Text(
+                                        text = "÷",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    CompactPackageDecimalField(
+                                        value = draft.pkgCountText,
+                                        label = "Total $countFieldLabel",
+                                        placeholder = "0",
+                                        onFocus = { activeLineIndex = idx },
+                                        onValueChange = { raw ->
+                                            sanitizeDecimalInput(raw, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
+                                                lines[idx] = lines[idx].copy(pkgCountText = clean)
+                                                emitFromLines()
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(0.95f)
+                                            .testTag(countFieldTag),
+                                    )
+                                }
+
+                                val avgValue = lineInput.averagePerPkg
+                                Surface(
+                                    color = if (avgValue != null) semantic.primaryLight else MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = ErpTokens.ChipShape,
+                                    border = BorderStroke(
+                                        width = 0.75.dp,
+                                        color = if (avgValue != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline,
+                                    ),
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .testTag(unitFieldTag),
-                                )
-                                Text(
-                                    text = "×",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                CompactPackageDecimalField(
-                                    value = draft.pkgCountText,
-                                    label = when (draft.pkgType) {
-                                        "Pcs" -> "Pcs"
-                                        "Loose" -> "Qty"
-                                        else -> "${draft.pkgType}s"
-                                    },
-                                    placeholder = "0",
-                                    onFocus = { activeLineIndex = idx },
-                                    onValueChange = { raw ->
-                                        sanitizeDecimalInput(raw, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
-                                            lines[idx] = lines[idx].copy(pkgCountText = clean)
-                                            emitFromLines()
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag(countFieldTag),
-                                )
-                                Text(
-                                    text = "+",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                CompactPackageDecimalField(
-                                    value = draft.looseQtyText,
-                                    label = "Loose",
-                                    placeholder = "0",
-                                    onFocus = { activeLineIndex = idx },
-                                    onValueChange = { raw ->
-                                        sanitizeDecimalInput(raw, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
-                                            lines[idx] = lines[idx].copy(looseQtyText = clean)
-                                            emitFromLines()
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .weight(0.85f)
-                                        .testTag(looseFieldTag),
-                                )
+                                        .fillMaxWidth()
+                                        .testTag("${testTagPrefix}_avg_badge_$idx"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = if (avgValue != null) {
+                                                "Avg: ${formatDisplayQty(avgValue)} / ${draft.pkgType}"
+                                            } else {
+                                                "Avg: — / ${draft.pkgType}"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (avgValue != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "Counted: ${formatDisplayQty(lineTotal)} $displayUomTitle",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (lineActive) semantic.matchFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            } else {
+                                // Standard Mode: [Qty/Type] × [No. of Types] + [Loose]
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    CompactPackageDecimalField(
+                                        value = draft.unitsPerPkgText,
+                                        label = "Qty/${draft.pkgType}",
+                                        placeholder = if (idx == 0) formatQty(sanitizedDefaultUnits) else "0",
+                                        onFocus = { activeLineIndex = idx },
+                                        onValueChange = { raw ->
+                                            sanitizeDecimalInput(raw, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
+                                                lines[idx] = lines[idx].copy(unitsPerPkgText = clean)
+                                                emitFromLines()
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag(unitFieldTag),
+                                    )
+                                    Text(
+                                        text = "×",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    CompactPackageDecimalField(
+                                        value = draft.pkgCountText,
+                                        label = countFieldLabel,
+                                        placeholder = "0",
+                                        onFocus = { activeLineIndex = idx },
+                                        onValueChange = { raw ->
+                                            sanitizeDecimalInput(raw, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
+                                                lines[idx] = lines[idx].copy(pkgCountText = clean)
+                                                emitFromLines()
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag(countFieldTag),
+                                    )
+                                    Text(
+                                        text = "+",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    CompactPackageDecimalField(
+                                        value = draft.looseQtyText,
+                                        label = "Loose",
+                                        placeholder = "0",
+                                        onFocus = { activeLineIndex = idx },
+                                        onValueChange = { raw ->
+                                            sanitizeDecimalInput(raw, maxWholeDigits = 9, maxDecimals = 3)?.let { clean ->
+                                                lines[idx] = lines[idx].copy(looseQtyText = clean)
+                                                emitFromLines()
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(0.85f)
+                                            .testTag(looseFieldTag),
+                                    )
+                                }
                             }
                         }
                     }
@@ -570,22 +814,25 @@ fun PackageMultiplierCalculator(
             // + Add Line button directly underneath the lines
             OutlinedButton(
                 onClick = {
-                    val lastType = lines.lastOrNull()?.pkgType ?: defaultType
+                    val lastLine = lines.lastOrNull()
+                    val lastType = lastLine?.pkgType ?: defaultType
+                    val inheritedMode = lastLine?.mode ?: defaultCalcMode
                     val newId = nextLineId++
                     lines.add(
                         PackageCalcLineDraft(
                             id = newId,
                             pkgType = lastType,
+                            mode = inheritedMode,
                             unitsPerPkgText = "",
                         )
                     )
                     activeLineIndex = lines.lastIndex
                 },
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                shape = ErpTokens.ButtonShape,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = ErpTokens.ButtonHeight)
                     .testTag("${testTagPrefix}_add_line_button"),
             ) {
                 Icon(
@@ -595,7 +842,7 @@ fun PackageMultiplierCalculator(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Add Line (Different Carton / Bag / Loose)",
+                    text = "Add Line (Different Carton / Avg Weight)",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -607,17 +854,17 @@ fun PackageMultiplierCalculator(
                 // Live Auto-Summed Grand Total Formula Banner
                 Surface(
                     color = if (hasActiveCalculation) {
-                        EmeraldSoft
+                        semantic.matchBg
                     } else {
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                        MaterialTheme.colorScheme.surface
                     },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ErpTokens.ButtonShape,
                     border = BorderStroke(
                         width = 1.dp,
                         color = if (hasActiveCalculation) {
-                            EmeraldSync.copy(alpha = 0.5f)
+                            semantic.success.copy(alpha = 0.5f)
                         } else {
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
+                            MaterialTheme.colorScheme.outline
                         },
                     ),
                     modifier = Modifier
@@ -630,11 +877,12 @@ fun PackageMultiplierCalculator(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             activeInputs.forEachIndexed { idx, line ->
+                                val previewUom = if (line.mode == PackageCalcMode.BY_TOTAL_WEIGHT) displayUom else ""
                                 Text(
-                                    text = "Line ${idx + 1}: ${formatPackageLineShort(line, uom = "", includeTotal = true)}",
+                                    text = "Line ${idx + 1}: ${formatPackageLineShort(line, uom = previewUom, includeTotal = true)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
-                                    color = EmeraldSync.copy(alpha = 0.9f),
+                                    color = semantic.matchFg.copy(alpha = 0.9f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -650,14 +898,14 @@ fun PackageMultiplierCalculator(
                                     text = "Grand Total (${activeInputs.size} lines)",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = EmeraldSync,
+                                    color = semantic.matchFg,
                                 )
                                 Text(
                                     text = "${formatDisplayQty(grandTotal)} $displayUomTitle",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    color = EmeraldSync,
+                                    color = semantic.matchFg,
                                 )
                             }
                         }
@@ -672,7 +920,7 @@ fun PackageMultiplierCalculator(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (hasActiveCalculation) {
-                                    EmeraldSync
+                                    semantic.matchFg
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -684,7 +932,7 @@ fun PackageMultiplierCalculator(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = if (hasActiveCalculation) {
-                                    EmeraldSync
+                                    semantic.matchFg
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -775,3 +1023,55 @@ private fun CompactPackageDecimalField(
         }
     }
 }
+
+@Composable
+private fun CalcModeTogglePill(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(8.dp),
+        border = if (selected) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+        } else {
+            null
+        },
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            .semantics { role = Role.Tab },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+

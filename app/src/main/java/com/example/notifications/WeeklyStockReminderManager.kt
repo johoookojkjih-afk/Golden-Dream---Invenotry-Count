@@ -163,7 +163,7 @@ object WeeklyStockReminderManager {
 
         val soundUri = resolveReminderSoundUri()
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_stock)
             .setContentTitle(NOTIFICATION_TITLE)
             .setContentText(NOTIFICATION_BODY)
             .setStyle(NotificationCompat.BigTextStyle().bigText(NOTIFICATION_BODY))
@@ -189,8 +189,9 @@ object WeeklyStockReminderManager {
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
     private fun buildAlarmPendingIntent(context: Context): PendingIntent {
-        val intent = Intent(context, WeeklyStockReminderReceiver::class.java).apply {
+        val intent = Intent(context, WeeklyReminderAlarmReceiver::class.java).apply {
             action = ACTION_WEEKLY_STOCK_REMINDER
+            setPackage(context.packageName)
         }
         return PendingIntent.getBroadcast(
             context,

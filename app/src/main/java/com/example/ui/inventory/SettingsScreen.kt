@@ -8,42 +8,51 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewCompact
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warehouse
-import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,17 +65,34 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.data.model.AbcPriorityClass
 import com.example.data.model.CountSession
 import com.example.data.model.CountSessionStatus
 import com.example.data.model.InventoryItem
+import com.example.data.model.StockBatch
 import com.example.data.model.Warehouse
 import com.example.data.model.Workspace
 import com.example.notifications.WeeklyStockReminderManager
 import com.example.ui.theme.DisplayDensity
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.rememberErpLayoutMetrics
+import com.example.ui.theme.tabularMono
+import com.example.util.AuditReadinessReport
+import com.example.util.QuantityAndSortUtils.formatQty
+import com.example.util.WarehouseMatchUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -80,6 +106,7 @@ fun SettingsScreen(
     warehouses: List<Warehouse> = emptyList(),
     categories: List<String> = emptyList(),
     allItems: List<InventoryItem> = emptyList(),
+    batchesByItemId: Map<String, List<StockBatch>> = emptyMap(),
     countSessions: List<CountSession> = emptyList(),
     sessionCountedSkus: Int = countedSkus,
     sessionTotalSkus: Int = totalSkus,
@@ -87,11 +114,15 @@ fun SettingsScreen(
     userEmail: String,
     isOnline: Boolean,
     isWorkspaceOwner: Boolean = false,
+    isSupervisorOrOwner: Boolean = isWorkspaceOwner,
     canOpenCountHistory: Boolean = true,
     canOpenWarehouses: Boolean = true,
     canOpenBatches: Boolean = true,
     isMutating: Boolean = false,
     onToggleBlindCountMode: (Boolean) -> Unit = {},
+    onUpdateVarianceTolerance: (Double) -> Unit = {},
+    onToggleMemberSupervisorRole: (targetUid: String, isSupervisor: Boolean) -> Unit = { _, _ -> },
+    onBulkConfirmZero: (List<InventoryItem>, () -> Unit) -> Unit = { _, done -> done() },
     onStartNewSession: (
         title: String,
         scopeWarehouse: Warehouse?,
@@ -102,23 +133,41 @@ fun SettingsScreen(
     onToggleSessionLock: (Boolean) -> Unit = {},
     displayDensity: DisplayDensity = DisplayDensity.STANDARD,
     onDisplayDensityChange: (DisplayDensity) -> Unit = {},
+    highContrastMode: Boolean = false,
+    onHighContrastModeChange: (Boolean) -> Unit = {},
     onExportPhysicalCountCsv: () -> Unit = {},
     onExportCountHistoryCsv: () -> Unit = {},
+    onGenerateAuditPdf: () -> Unit = {},
     onOpenWarehouseAbcSetup: () -> Unit = {},
     onOpenCountHistory: () -> Unit = {},
     onOpenWarehouses: () -> Unit,
     onOpenBatches: () -> Unit,
     onOpenTeamWorkspaces: () -> Unit,
     onOpenUserGuide: () -> Unit = {},
+    auditReport: AuditReadinessReport? = null,
+    onOpenPendingStockCount: () -> Unit = {},
+    onOpenCountItem: (String) -> Unit = {},
     onShowMessage: (String) -> Unit = {},
+    isRefreshing: Boolean = false,
+    lastSyncWallTimeMs: Long? = null,
+    lastDeltaSummary: String = "",
+    onSyncDeltaNow: () -> Unit = {},
+    onForceFullResync: () -> Unit = {},
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val canSupervise = isSupervisorOrOwner || isWorkspaceOwner
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var showNewSessionDialog by remember { mutableStateOf(false) }
-    var weeklyReminderEnabled by remember(context) {
-        mutableStateOf(WeeklyStockReminderManager.isReminderEnabled(context))
+    var weeklyReminderEnabled by remember(context) { mutableStateOf(true) }
+    var reminderPrefLoaded by remember(context) { mutableStateOf(false) }
+    LaunchedEffect(context) {
+        val enabled = withContext(Dispatchers.IO) {
+            WeeklyStockReminderManager.isReminderEnabled(context)
+        }
+        weeklyReminderEnabled = enabled
+        reminderPrefLoaded = true
     }
     var pendingTestBeepAfterPermission by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -143,6 +192,7 @@ fun SettingsScreen(
         }
     }
     val semantic = LocalErpSemanticColors.current
+    val layout = rememberErpLayoutMetrics()
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -152,8 +202,13 @@ fun SettingsScreen(
             modifier = Modifier
                 .widthIn(max = 840.dp)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(
+                start = layout.screenHorizontalPad,
+                end = layout.screenHorizontalPad,
+                top = layout.screenTopPad,
+                bottom = 96.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(layout.elementGap),
         ) {
             // Count Session Status (Admin gets Start/Lock actions; Team Members get read-only banner)
             item(key = "settings_count_session_management", contentType = "session_card") {
@@ -183,26 +238,27 @@ fun SettingsScreen(
                     totalSkus = sessionTotalSkus,
                     blindCountMode = ws?.blindCountMode == true,
                     isWorkspaceOwner = isWorkspaceOwner,
+                    isSupervisorOrOwner = canSupervise,
                     isMutating = isMutating,
                     countSessions = countSessions,
+                    auditReport = auditReport,
                     testTagPrefix = "settings_session",
+                    onBulkConfirmZero = onBulkConfirmZero,
+                    onShowPendingOnly = onOpenPendingStockCount,
+                    onInspectOrFixItem = onOpenCountItem,
                     onOpenNewSessionDialog = { showNewSessionDialog = true },
                     onToggleSessionLock = onToggleSessionLock,
                 )
             }
 
-            if (!isWorkspaceOwner && activeWorkspace != null) {
+            if (!canSupervise && activeWorkspace != null) {
                 item(key = "settings_member_role_card", contentType = "settings_card") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ErpCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("settings_team_member_role_card"),
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
@@ -211,7 +267,7 @@ fun SettingsScreen(
                             ) {
                                 Surface(
                                     color = semantic.matchBg,
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = ErpTokens.ButtonShape,
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Badge,
@@ -235,7 +291,7 @@ fun SettingsScreen(
                                 }
                                 Surface(
                                     color = semantic.matchBg,
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = ErpTokens.ChipShape,
                                 ) {
                                     Text(
                                         text = "Worker",
@@ -251,9 +307,8 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            OutlinedButton(
+                            ErpSecondaryButton(
                                 onClick = onOpenTeamWorkspaces,
-                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Rounded.Group, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -265,17 +320,13 @@ fun SettingsScreen(
                 }
             }
 
-            // Admin-Only: Reports & Desktop Access Export
-            if (isWorkspaceOwner) {
+            // Supervisor / Owner: Reports & Desktop Access Export
+            if (canSupervise) {
                 item(key = "settings_csv_export", contentType = "settings_card") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ErpCard(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
@@ -283,13 +334,13 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                    shape = RoundedCornerShape(10.dp),
+                                    color = semantic.accentBg,
+                                    shape = ErpTokens.ButtonShape,
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Download,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        tint = semantic.accentFg,
                                         modifier = Modifier.padding(8.dp),
                                     )
                                 }
@@ -297,7 +348,7 @@ fun SettingsScreen(
                                     Text(
                                         text = "REPORTS & ACCESS EXPORT",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.tertiary,
+                                        color = semantic.accentFg,
                                         fontWeight = FontWeight.Bold,
                                     )
                                     Text(
@@ -314,13 +365,11 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
 
-                            Button(
+                            ErpPrimaryButton(
                                 onClick = onExportPhysicalCountCsv,
                                 enabled = totalSkus > 0,
-                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(44.dp)
                                     .testTag("settings_export_csv_button"),
                             ) {
                                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -328,18 +377,38 @@ fun SettingsScreen(
                                 Text("Export Physical Count CSV")
                             }
 
-                            OutlinedButton(
+                            ErpSecondaryButton(
                                 onClick = onExportCountHistoryCsv,
                                 enabled = totalAudits > 0,
-                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(44.dp)
                                     .testTag("settings_export_history_csv_button"),
                             ) {
                                 Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Export Count History CSV ($totalAudits)")
+                            }
+
+                            FilledTonalButton(
+                                onClick = onGenerateAuditPdf,
+                                enabled = countedSkus > 0,
+                                shape = ErpTokens.ButtonShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = ErpTokens.ButtonHeight)
+                                    .testTag("settings_generate_pdf_audit_button"),
+                            ) {
+                                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    if (countedSkus > 0) {
+                                        "Generate PDF Audit Report ($countedSkus SKUs)"
+                                    } else {
+                                        "Generate PDF Audit Report (Count SKUs first)"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -347,14 +416,10 @@ fun SettingsScreen(
 
                 // Admin-Only: Desktop MS Access Master Sync Info Card
                 item(key = "settings_access_sync", contentType = "settings_card") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ErpCard(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
@@ -362,8 +427,8 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    shape = RoundedCornerShape(10.dp),
+                                    color = semantic.primaryLight,
+                                    shape = ErpTokens.ButtonShape,
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Sync,
@@ -395,8 +460,8 @@ fun SettingsScreen(
 
                             activeWorkspace?.let { ws ->
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = ErpTokens.ChipShape,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
@@ -415,19 +480,13 @@ fun SettingsScreen(
                 item(key = "settings_supervisor_audit_controls", contentType = "settings_card") {
                     val blindEnabled = activeWorkspace?.blindCountMode == true
                     val sessionLocked = activeWorkspace?.isSessionLocked == true
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            width = if (blindEnabled) 1.5.dp else 1.dp,
-                            color = if (blindEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                        ),
+                    ErpCard(
+                        borderColor = if (blindEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("settings_supervisor_audit_card"),
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
@@ -436,7 +495,7 @@ fun SettingsScreen(
                             ) {
                                 Surface(
                                     color = semantic.infoBg,
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = ErpTokens.ButtonShape,
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.VisibilityOff,
@@ -476,10 +535,123 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
 
+                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+
+                            // Maker-Checker Variance Tolerance % Configuration
+                            val currentTolerance = activeWorkspace?.resolvedVarianceTolerancePct
+                                ?: Workspace.DEFAULT_VARIANCE_TOLERANCE_PCT
+                            var toleranceText by remember(currentTolerance) {
+                                mutableStateOf(formatQty(currentTolerance))
+                            }
+                            LaunchedEffect(currentTolerance) {
+                                toleranceText = formatQty(currentTolerance)
+                            }
+                            val parsedTolerance = toleranceText.replace(',', '.').toDoubleOrNull()
+                            val isToleranceValid = parsedTolerance != null &&
+                                parsedTolerance >= Workspace.MIN_VARIANCE_TOLERANCE_PCT &&
+                                parsedTolerance <= Workspace.MAX_VARIANCE_TOLERANCE_PCT
+
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_variance_tolerance_card"),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        color = semantic.recountBg,
+                                        shape = ErpTokens.ChipShape,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Flag,
+                                            contentDescription = null,
+                                            tint = semantic.recountFg,
+                                            modifier = Modifier
+                                                .padding(6.dp)
+                                                .size(16.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Variance Tolerance % (Maker-Checker)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Auto-flags items as RECOUNT REQUIRED when variance exceeds ${formatQty(currentTolerance)}% of ERP balance.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    listOf(1.0, 2.0, 5.0, 10.0).forEach { preset ->
+                                        val selected = kotlin.math.abs(currentTolerance - preset) < 0.001
+                                        FilterChip(
+                                            selected = selected,
+                                            enabled = !isMutating,
+                                            shape = ErpTokens.ChipShape,
+                                            onClick = {
+                                                toleranceText = formatQty(preset)
+                                                onUpdateVarianceTolerance(preset)
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = "${formatQty(preset)}%",
+                                                    style = MaterialTheme.typography.labelSmall.tabularMono(),
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("tolerance_preset_${preset.toInt()}"),
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    OutlinedTextField(
+                                        value = toleranceText,
+                                        onValueChange = { next ->
+                                            if (next.length <= 6) toleranceText = next
+                                        },
+                                        label = { Text("Tolerance % (0.1–100)") },
+                                        suffix = { Text("%") },
+                                        singleLine = true,
+                                        enabled = !isMutating,
+                                        isError = toleranceText.isNotBlank() && !isToleranceValid,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        shape = ErpTokens.ButtonShape,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_variance_tolerance_input"),
+                                    )
+                                    ErpPrimaryButton(
+                                        onClick = {
+                                            parsedTolerance?.let { onUpdateVarianceTolerance(it) }
+                                        },
+                                        enabled = !isMutating && isToleranceValid,
+                                        modifier = Modifier.testTag("settings_variance_tolerance_apply_button"),
+                                    ) {
+                                        Text("Apply")
+                                    }
+                                }
+                            }
+
                             activeWorkspace?.let { ws ->
                                 Surface(
                                     color = if (sessionLocked) semantic.overageBg else semantic.matchBg,
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = ErpTokens.ChipShape,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(
@@ -512,14 +684,10 @@ fun SettingsScreen(
 
             // Display Density Setting (Standard vs Compact for narrow worker phones)
             item(key = "settings_display_density", contentType = "settings_card") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ErpCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
@@ -527,8 +695,8 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(10.dp),
+                                color = semantic.primaryLight,
+                                shape = ErpTokens.ButtonShape,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ViewCompact,
@@ -567,11 +735,11 @@ fun SettingsScreen(
                                 Surface(
                                     onClick = { onDisplayDensityChange(option) },
                                     color = if (selected) {
-                                        MaterialTheme.colorScheme.primaryContainer
+                                        semantic.primaryLight
                                     } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
+                                        MaterialTheme.colorScheme.surfaceContainerLow
                                     },
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = ErpTokens.ButtonShape,
                                     border = BorderStroke(
                                         width = if (selected) 1.5.dp else 1.dp,
                                         color = if (selected) {
@@ -618,18 +786,211 @@ fun SettingsScreen(
                 }
             }
 
+            // Owner-Only: Team Roles Manager (Promote / Demote Supervisors)
+            if (isWorkspaceOwner && activeWorkspace != null) {
+                item(key = "settings_team_roles_manager", contentType = "settings_card") {
+                    val members = remember(activeWorkspace.id, activeWorkspace.memberUids, activeWorkspace.ownerId) {
+                        activeWorkspace.nonOwnerMemberUids()
+                            .sortedBy { activeWorkspace.memberDisplayName(it).lowercase() }
+                    }
+                    ErpCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_team_roles_card"),
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    color = semantic.infoBg,
+                                    shape = ErpTokens.ButtonShape,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AdminPanelSettings,
+                                        contentDescription = null,
+                                        tint = semantic.infoFg,
+                                        modifier = Modifier.padding(8.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "TEAM ROLES MANAGER (OWNER ONLY)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "Supervisor Permissions",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Promote trusted team members to Supervisor so they can start/lock Count Sessions, toggle Blind Mode, approve Tolerance Recounts, bulk-zero missing SKUs, and edit Warehouse & ABC Setup.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            if (members.isEmpty()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = ErpTokens.ChipShape,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "No teammates joined yet. Share team code ${activeWorkspace.joinCode} in Team & Workspaces to invite staff.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            } else {
+                                members.forEachIndexed { idx, memberUid ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                                        )
+                                    }
+                                    val isSupervisor = activeWorkspace.isSupervisor(memberUid)
+                                    val isBlocked = activeWorkspace.isMemberBlocked(memberUid)
+                                    val memberName = activeWorkspace.memberDisplayName(memberUid)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                            .testTag("settings_role_row_$memberUid"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = memberName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Surface(
+                                                color = when {
+                                                    isBlocked -> semantic.overageBg
+                                                    isSupervisor -> semantic.infoBg
+                                                    else -> semantic.matchBg
+                                                },
+                                                shape = ErpTokens.ChipShape,
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        isBlocked -> "Blocked"
+                                                        isSupervisor -> "Supervisor"
+                                                        else -> "Worker"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = when {
+                                                        isBlocked -> semantic.overageFg
+                                                        isSupervisor -> semantic.infoFg
+                                                        else -> semantic.matchFg
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Switch(
+                                            checked = isSupervisor,
+                                            enabled = !isMutating && !isBlocked,
+                                            onCheckedChange = { checked ->
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onToggleMemberSupervisorRole(memberUid, checked)
+                                            },
+                                            modifier = Modifier.testTag("settings_role_switch_$memberUid"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // High-Contrast Daylight Warehouse Mode (Pure White surfaces + sharper outlines & contrast)
+            item(key = "settings_high_contrast_mode", contentType = "settings_card") {
+                ErpCard(
+                    borderColor = if (highContrastMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_high_contrast_card"),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Surface(
+                                color = semantic.primaryLight,
+                                shape = ErpTokens.ButtonShape,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Contrast,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(8.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "OUTDOOR & WAREHOUSE CLARITY",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "High-Contrast Daylight Mode",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Switch(
+                                checked = highContrastMode,
+                                onCheckedChange = { checked ->
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onHighContrastModeChange(checked)
+                                },
+                                modifier = Modifier.testTag("settings_high_contrast_switch"),
+                            )
+                        }
+                        Text(
+                            text = if (highContrastMode) {
+                                "Active on pure-white surfaces: sharper table borders, deeper ink contrast, and bolder status badges for bright outdoor loading docks."
+                            } else {
+                                "Sharpens table borders, button outlines, and badge contrast on pure white for bright sunlight or harsh warehouse lighting."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
             // Weekly Stock Check Reminder (Every Monday 9:00 AM)
             item(key = "settings_weekly_reminder", contentType = "settings_card") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ErpCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("settings_weekly_reminder_card"),
                 ) {
                     Column(
-                        modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
@@ -638,7 +999,7 @@ fun SettingsScreen(
                         ) {
                             Surface(
                                 color = semantic.infoBg,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ErpTokens.ButtonShape,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.NotificationsActive,
@@ -662,6 +1023,7 @@ fun SettingsScreen(
                             }
                             Switch(
                                 checked = weeklyReminderEnabled,
+                                enabled = reminderPrefLoaded,
                                 onCheckedChange = { checked ->
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (checked) {
@@ -695,7 +1057,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
-                        OutlinedButton(
+                        ErpSecondaryButton(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -711,10 +1073,8 @@ fun SettingsScreen(
                                     )
                                 }
                             },
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(44.dp)
                                 .testTag("settings_test_reminder_button"),
                         ) {
                             Icon(
@@ -731,14 +1091,10 @@ fun SettingsScreen(
 
             // Facilities & Master Setup
             item(key = "settings_erp_setup", contentType = "settings_nav_card") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ErpCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
@@ -748,11 +1104,11 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold,
                         )
 
-                        if (isWorkspaceOwner) {
+                        if (canSupervise) {
                             SettingsNavigationRow(
                                 icon = Icons.Rounded.Tune,
                                 title = "Warehouse & ABC Setup",
-                                subtitle = "Assign Warehouse / Depot and ABC Cycle Priority (A / B / C)",
+                                subtitle = "Assign Warehouse / Depot, ABC Cycle Priority, and Min Order Level",
                                 onClick = onOpenWarehouseAbcSetup,
                                 testTag = "settings_warehouse_abc_setup_row",
                             )
@@ -808,36 +1164,78 @@ fun SettingsScreen(
                 }
             }
 
-            // Cloud & Offline Mode Status
+            // Cloud & Offline Mode Status (Cache-First + Delta Sync)
             item(key = "settings_sync_status", contentType = "settings_card") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                val syncTimeLabel = remember(lastSyncWallTimeMs) {
+                    lastSyncWallTimeMs?.let { ts ->
+                        SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(ts))
+                    } ?: "Not synced yet"
+                }
+                ErpCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.Top,
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudDone,
-                            contentDescription = null,
-                            tint = semantic.matchFg,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = if (isOnline) "Real-Time Cloud Sync Connected" else "Offline Collaboration Active",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudDone,
+                                contentDescription = null,
+                                tint = semantic.matchFg,
+                                modifier = Modifier.size(22.dp),
                             )
-                            Text(
-                                text = "ERP Closing Balances sync from desktop Access; physical counts, multi-warehouse lots, and audit snapshots sync offline-first.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (isOnline) "Cache-First & Delta Sync Connected" else "Offline Cache Active (0 Cloud Reads)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Reads load from local cache first and paginate 20 rows at a time. Pull down or tap Sync Delta Now to pull only changed records.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = buildString {
+                                        append("Last cloud sync: $syncTimeLabel")
+                                        if (lastDeltaSummary.isNotBlank()) {
+                                            append(" · $lastDeltaSummary")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.tabularMono(),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ErpPrimaryButton(
+                                onClick = onSyncDeltaNow,
+                                enabled = isOnline && !isRefreshing,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_sync_delta_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isRefreshing) "Syncing…" else "Sync Delta Now")
+                            }
+                            ErpSecondaryButton(
+                                onClick = onForceFullResync,
+                                enabled = isOnline && !isRefreshing,
+                                modifier = Modifier.testTag("settings_resync_page_button"),
+                            ) {
+                                Text("Reload First 20")
+                            }
                         }
                     }
                 }
@@ -845,14 +1243,10 @@ fun SettingsScreen(
 
             // Account & Sign Out
             item(key = "settings_account", contentType = "settings_card") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ErpCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -875,9 +1269,8 @@ fun SettingsScreen(
                                 )
                             }
                         }
-                        OutlinedButton(
+                        ErpSecondaryButton(
                             onClick = onSignOut,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.testTag("settings_sign_out_button"),
                         ) {
                             Icon(
@@ -891,6 +1284,52 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            // App Version Footer
+            item(key = "settings_app_version", contentType = "settings_footer") {
+                ErpCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_app_version"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Markhor ERP v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.labelMedium.tabularMono(),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = BuildConfig.APPLICATION_ID,
+                                style = MaterialTheme.typography.bodySmall.tabularMono(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            color = semantic.infoBg,
+                            shape = ErpTokens.ChipShape,
+                        ) {
+                            Text(
+                                text = if (BuildConfig.DEBUG) "DEBUG" else "RELEASE",
+                                style = MaterialTheme.typography.labelSmall.tabularMono(),
+                                fontWeight = FontWeight.Bold,
+                                color = semantic.infoFg,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (showNewSessionDialog) {
@@ -900,9 +1339,12 @@ fun SettingsScreen(
                 isSaving = isMutating,
                 skuCountPreview = { scopeWh, scopeCat, scopeAbc ->
                     allItems.count { candidate ->
-                        val matchesWh = scopeWh == null ||
-                            candidate.warehouseId == scopeWh.id ||
-                            candidate.locationCounts.any { it.warehouseId == scopeWh.id }
+                        val matchesWh = WarehouseMatchUtils.itemMatchesWarehouseFilter(
+                            item = candidate,
+                            targetWarehouseId = scopeWh?.id,
+                            warehouses = warehouses,
+                            batchesForItem = batchesByItemId[candidate.id].orEmpty(),
+                        )
                         val matchesCat = scopeCat == null ||
                             candidate.category.equals(scopeCat, ignoreCase = true)
                         val matchesAbc = scopeAbc == null ||
@@ -931,14 +1373,16 @@ private fun SettingsNavigationRow(
 ) {
     Surface(
         onClick = onClick,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = ErpTokens.ButtonShape,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = ErpTokens.ButtonHeight)
             .testTag(testTag),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {

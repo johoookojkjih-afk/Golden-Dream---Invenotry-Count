@@ -1,11 +1,14 @@
 package com.example.util
 
+import com.example.data.model.AbcPriorityClass
 import com.example.data.model.BatchExpiryStatus
 import com.example.data.model.CountHistory
 import com.example.data.model.CountVarianceStatus
 import com.example.data.model.InventoryItem
 import com.example.data.model.StockBatch
 import com.example.data.model.Warehouse
+import com.example.data.model.Workspace
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import com.example.util.QuantityAndSortUtils.isZeroQty
 import com.example.util.QuantityAndSortUtils.naturalSkuComparator
 import com.example.util.QuantityAndSortUtils.roundQty3
@@ -89,6 +92,87 @@ data class VarianceTornadoEntry(
     val closingQty: Double,
     val physicalQty: Double,
     val variance: Double,
+)
+
+data class AbcClassAnalytics(
+    val abcClass: AbcPriorityClass,
+    val skuCount: Int = 0,
+    val countedSkus: Int = 0,
+    val matchedSkus: Int = 0,
+    val completionPercent: Double = 0.0,
+    val accuracyPercent: Double = 0.0,
+    val closingUnits: Double = 0.0,
+    val countedUnits: Double = 0.0,
+    val netVariance: Double = 0.0,
+)
+
+data class LocationStockSummary(
+    val locationName: String,
+    val warehouseName: String = "",
+    val skuCount: Int = 0,
+    val countedSkus: Int = 0,
+    val stockUnits: Double = 0.0,
+    val shortageSkus: Int = 0,
+    val overageSkus: Int = 0,
+)
+
+data class OperatorAuditSummary(
+    val operatorName: String,
+    val auditCount: Int = 0,
+    val matchedCount: Int = 0,
+    val accuracyPercent: Double = 0.0,
+    val totalUnitsCounted: Double = 0.0,
+)
+
+data class ConditionSplitSummary(
+    val goodUnits: Double = 0.0,
+    val damagedUnits: Double = 0.0,
+    val countedUnits: Double = 0.0,
+    val usablePercent: Double = 100.0,
+    val itemsWithDamage: Int = 0,
+)
+
+data class ReorderAlertEntry(
+    val itemId: String,
+    val sku: String,
+    val itemName: String,
+    val warehouseName: String,
+    val uom: String,
+    val currentQty: Double,
+    val minOrderQty: Double,
+    val deficitQty: Double,
+    val usesPhysicalCount: Boolean,
+)
+
+data class ExpiryAlertEntry(
+    val batchId: String,
+    val itemId: String,
+    val sku: String,
+    val itemName: String,
+    val batchNumber: String,
+    val warehouseName: String,
+    val expiryDate: String,
+    val daysUntilExpiry: Long?,
+    val status: BatchExpiryStatus,
+    val quantity: Double,
+    val uom: String,
+)
+
+data class ReorderAndExpiryAlertsSummary(
+    val lowStockItems: List<ReorderAlertEntry> = emptyList(),
+    val expiryAlertBatches: List<ExpiryAlertEntry> = emptyList(),
+) {
+    val totalAlerts: Int
+        get() = lowStockItems.size + expiryAlertBatches.size
+}
+
+data class TeamPerformanceRow(
+    val uid: String,
+    val staffName: String,
+    val skusCounted: Int,
+    val matchedSkus: Int,
+    val accuracyPercent: Double,
+    val lastActiveAtMillis: Long?,
 )
 
 object DashboardAnalyticsUtils {
@@ -224,13 +308,11 @@ object DashboardAnalyticsUtils {
                 AccuracyBucket.MAJOR -> major += 1
             }
 
-            val whId = item.warehouseId.trim()
-            val resolvedWhName = when {
-                whId.isNotBlank() -> whNameById[whId]?.takeIf { it.isNotBlank() }
-                    ?: item.warehouseName.trim().ifBlank { "Warehouse $whId" }
-                item.warehouseName.trim().isNotBlank() -> item.warehouseName.trim()
-                else -> "Unassigned Warehouse"
-            }
+            val (_, whId, resolvedWhName) = WarehouseMatchUtils.dashboardBucketKey(
+                warehouseId = item.warehouseId,
+                warehouseName = item.warehouseName,
+                warehouses = warehouses,
+            )
             val key = if (whId.isNotBlank()) "id:$whId" else "name:${resolvedWhName.lowercase()}"
             val agg = whMap.getOrPut(key) {
                 MutableWarehouseAccuracyAgg(
@@ -399,4 +481,433 @@ object DashboardAnalyticsUtils {
             .take(limit)
             .toList()
     }
+
+    private class MutableAbcAgg(val abcClass: AbcPriorityClass) {
+        var skuCount: Int = 0
+        var countedSkus: Int = 0
+        var matchedSkus: Int = 0
+        var closingUnits: Double = 0.0
+        var countedUnits: Double = 0.0
+        var netVariance: Double = 0.0
+    }
+
+    fun computeAbcClassAnalytics(items: List<InventoryItem>): List<AbcClassAnalytics> {
+        val map = linkedMapOf(
+            AbcPriorityClass.A to MutableAbcAgg(AbcPriorityClass.A),
+            AbcPriorityClass.B to MutableAbcAgg(AbcPriorityClass.B),
+            AbcPriorityClass.C to MutableAbcAgg(AbcPriorityClass.C),
+        )
+        items.forEach { item ->
+            val agg = map.getValue(item.resolvedAbcClass)
+            agg.skuCount += 1
+            agg.closingUnits = roundQty3(agg.closingUnits + item.inStockQty)
+            if (item.isCounted) {
+                agg.countedSkus += 1
+                agg.countedUnits = roundQty3(agg.countedUnits + (item.physicalCountQty ?: 0.0))
+                agg.netVariance = roundQty3(agg.netVariance + (item.countVariance ?: 0.0))
+                if (item.varianceStatus == CountVarianceStatus.MATCH) {
+                    agg.matchedSkus += 1
+                }
+            }
+        }
+        return AbcPriorityClass.entries.map { abc ->
+            val agg = map.getValue(abc)
+            val completionPct = if (agg.skuCount > 0) {
+                roundPercent1((agg.countedSkus.toDouble() * 100.0) / agg.skuCount.toDouble())
+            } else {
+                0.0
+            }
+            val accuracyPct = if (agg.countedSkus > 0) {
+                roundPercent1((agg.matchedSkus.toDouble() * 100.0) / agg.countedSkus.toDouble())
+            } else {
+                0.0
+            }
+            AbcClassAnalytics(
+                abcClass = abc,
+                skuCount = agg.skuCount,
+                countedSkus = agg.countedSkus,
+                matchedSkus = agg.matchedSkus,
+                completionPercent = completionPct,
+                accuracyPercent = accuracyPct,
+                closingUnits = roundQty3(agg.closingUnits),
+                countedUnits = roundQty3(agg.countedUnits),
+                netVariance = roundQty3(agg.netVariance),
+            )
+        }
+    }
+
+    private class MutableLocationAgg(val locationName: String) {
+        var warehouseName: String = ""
+        val skuIds = mutableSetOf<String>()
+        val countedSkuIds = mutableSetOf<String>()
+        val shortageSkuIds = mutableSetOf<String>()
+        val overageSkuIds = mutableSetOf<String>()
+        var stockUnits: Double = 0.0
+    }
+
+    fun computeTopLocations(
+        items: List<InventoryItem>,
+        limit: Int = 6,
+    ): List<LocationStockSummary> {
+        if (items.isEmpty() || limit <= 0) return emptyList()
+        val map = linkedMapOf<String, MutableLocationAgg>()
+
+        fun recordLocation(
+            rawLocation: String,
+            warehouseName: String,
+            item: InventoryItem,
+            qty: Double,
+        ) {
+            val loc = rawLocation.trim()
+            if (loc.isBlank()) return
+            val key = loc.lowercase(Locale.US)
+            val agg = map.getOrPut(key) { MutableLocationAgg(loc) }
+            if (agg.warehouseName.isBlank() && warehouseName.isNotBlank()) {
+                agg.warehouseName = warehouseName.trim()
+            }
+            agg.skuIds.add(item.id.ifBlank { "${item.sku}:${item.name}" })
+            if (item.isCounted) {
+                agg.countedSkuIds.add(item.id.ifBlank { "${item.sku}:${item.name}" })
+                when (item.varianceStatus) {
+                    CountVarianceStatus.SHORTAGE -> agg.shortageSkuIds.add(item.id.ifBlank { "${item.sku}:${item.name}" })
+                    CountVarianceStatus.OVERAGE -> agg.overageSkuIds.add(item.id.ifBlank { "${item.sku}:${item.name}" })
+                    else -> Unit
+                }
+            }
+            agg.stockUnits = roundQty3(agg.stockUnits + qty.coerceAtLeast(0.0))
+        }
+
+        items.forEach { item ->
+            if (item.locationCounts.isNotEmpty()) {
+                item.locationCounts.forEach { locEntry ->
+                    recordLocation(
+                        rawLocation = locEntry.locationName.ifBlank { item.location },
+                        warehouseName = locEntry.warehouseName.ifBlank { item.warehouseName },
+                        item = item,
+                        qty = locEntry.quantity,
+                    )
+                }
+            } else if (item.location.isNotBlank()) {
+                recordLocation(
+                    rawLocation = item.location,
+                    warehouseName = item.warehouseName,
+                    item = item,
+                    qty = item.physicalCountQty ?: item.inStockQty,
+                )
+            }
+        }
+
+        return map.values
+            .map { agg ->
+                LocationStockSummary(
+                    locationName = agg.locationName,
+                    warehouseName = agg.warehouseName,
+                    skuCount = agg.skuIds.size,
+                    countedSkus = agg.countedSkuIds.size,
+                    stockUnits = roundQty3(agg.stockUnits),
+                    shortageSkus = agg.shortageSkuIds.size,
+                    overageSkus = agg.overageSkuIds.size,
+                )
+            }
+            .sortedWith(
+                compareByDescending<LocationStockSummary> { it.stockUnits }
+                    .thenByDescending { it.skuCount }
+                    .thenBy { it.locationName.lowercase(Locale.US) }
+            )
+            .take(limit)
+    }
+
+    private class MutableOperatorAgg(val operatorName: String) {
+        var auditCount: Int = 0
+        var matchedCount: Int = 0
+        var totalUnitsCounted: Double = 0.0
+    }
+
+    fun computeOperatorAuditSummaries(
+        history: List<CountHistory>,
+        limit: Int = 5,
+    ): List<OperatorAuditSummary> {
+        if (history.isEmpty() || limit <= 0) return emptyList()
+        val map = linkedMapOf<String, MutableOperatorAgg>()
+        history.forEach { entry ->
+            val name = entry.countedByName.trim().ifBlank { "Operator" }
+            val key = name.lowercase(Locale.US)
+            val agg = map.getOrPut(key) { MutableOperatorAgg(name) }
+            agg.auditCount += 1
+            if (entry.varianceStatus == CountVarianceStatus.MATCH) {
+                agg.matchedCount += 1
+            }
+            agg.totalUnitsCounted = roundQty3(agg.totalUnitsCounted + entry.physicalCountQty.coerceAtLeast(0.0))
+        }
+        return map.values
+            .map { agg ->
+                val acc = if (agg.auditCount > 0) {
+                    roundPercent1((agg.matchedCount.toDouble() * 100.0) / agg.auditCount.toDouble())
+                } else {
+                    0.0
+                }
+                OperatorAuditSummary(
+                    operatorName = agg.operatorName,
+                    auditCount = agg.auditCount,
+                    matchedCount = agg.matchedCount,
+                    accuracyPercent = acc,
+                    totalUnitsCounted = roundQty3(agg.totalUnitsCounted),
+                )
+            }
+            .sortedWith(
+                compareByDescending<OperatorAuditSummary> { it.auditCount }
+                    .thenByDescending { it.accuracyPercent }
+                    .thenBy { it.operatorName.lowercase(Locale.US) }
+            )
+            .take(limit)
+    }
+
+    fun computeConditionSplit(items: List<InventoryItem>): ConditionSplitSummary {
+        val counted = items.filter { it.isCounted }
+        if (counted.isEmpty()) return ConditionSplitSummary()
+        var good = 0.0
+        var damaged = 0.0
+        var damagedSkus = 0
+        counted.forEach { item ->
+            val g = (item.effectiveGoodCountQty ?: 0.0).coerceAtLeast(0.0)
+            val d = (item.effectiveDamagedCountQty ?: 0.0).coerceAtLeast(0.0)
+            good = roundQty3(good + g)
+            damaged = roundQty3(damaged + d)
+            if (d > 0.0005) {
+                damagedSkus += 1
+            }
+        }
+        val total = roundQty3(good + damaged)
+        val usablePct = if (total > 0.0) roundPercent1((good * 100.0) / total) else 100.0
+        return ConditionSplitSummary(
+            goodUnits = good,
+            damagedUnits = damaged,
+            countedUnits = total,
+            usablePercent = usablePct,
+            itemsWithDamage = damagedSkus,
+        )
+    }
+
+    fun computeReorderAndExpiryAlerts(
+        items: List<InventoryItem>,
+        batches: List<StockBatch>,
+    ): ReorderAndExpiryAlertsSummary {
+        val lowStock = items
+            .asSequence()
+            .filter { it.isLowStockForReorder }
+            .map { item ->
+                val current = item.effectiveStockForReorder
+                val minQty = roundQty3(item.minOrderQty)
+                val deficit = roundQty3((minQty - current).coerceAtLeast(0.0))
+                ReorderAlertEntry(
+                    itemId = item.id,
+                    sku = item.sku,
+                    itemName = item.name,
+                    warehouseName = item.warehouseName,
+                    uom = item.uom.ifBlank { "pcs" },
+                    currentQty = current,
+                    minOrderQty = minQty,
+                    deficitQty = deficit,
+                    usesPhysicalCount = item.isCounted,
+                )
+            }
+            .sortedWith(
+                compareByDescending<ReorderAlertEntry> {
+                    if (it.minOrderQty > 0.0) it.deficitQty / it.minOrderQty else 0.0
+                }
+                    .thenByDescending { it.deficitQty }
+                    .thenBy { it.sku.uppercase(Locale.US) },
+            )
+            .toList()
+
+        val expiringBatches = batches
+            .asSequence()
+            .filter { batch ->
+                batch.quantity > 0.0 &&
+                    !isZeroQty(batch.quantity) &&
+                    (batch.expiryStatus == BatchExpiryStatus.EXPIRED ||
+                        batch.expiryStatus == BatchExpiryStatus.EXPIRING_SOON)
+            }
+            .map { batch ->
+                ExpiryAlertEntry(
+                    batchId = batch.id,
+                    itemId = batch.itemId,
+                    sku = batch.sku,
+                    itemName = batch.itemName,
+                    batchNumber = batch.batchNumber,
+                    warehouseName = batch.warehouseName,
+                    expiryDate = batch.expiryDate,
+                    daysUntilExpiry = batch.daysUntilExpiry,
+                    status = batch.expiryStatus,
+                    quantity = roundQty3(batch.quantity),
+                    uom = batch.uom.ifBlank { "kg" },
+                )
+            }
+            .sortedWith(
+                compareBy<ExpiryAlertEntry> { it.daysUntilExpiry ?: Long.MAX_VALUE }
+                    .thenBy { it.expiryDate }
+                    .thenBy { it.sku.uppercase(Locale.US) },
+            )
+            .toList()
+
+        return ReorderAndExpiryAlertsSummary(
+            lowStockItems = lowStock,
+            expiryAlertBatches = expiringBatches,
+        )
+    }
+
+    fun formatReorderShareText(
+        workspaceName: String,
+        summary: ReorderAndExpiryAlertsSummary,
+        maxEntriesPerSection: Int = 25,
+    ): String = buildString {
+        appendLine("Markhor ERP — Reorder & Expiry Alert List")
+        if (workspaceName.isNotBlank()) {
+            appendLine("Workspace: $workspaceName")
+        }
+        appendLine("Generated: ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(java.util.Date())}")
+        appendLine()
+
+        if (summary.lowStockItems.isEmpty()) {
+            appendLine("LOW STOCK ITEMS: None below Reorder Level")
+        } else {
+            appendLine("LOW STOCK ITEMS (${summary.lowStockItems.size}):")
+            summary.lowStockItems.take(maxEntriesPerSection).forEachIndexed { idx, entry ->
+                val basis = if (entry.usesPhysicalCount) "Count" else "ERP"
+                val skuPrefix = entry.sku.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
+                val wh = entry.warehouseName.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                appendLine(
+                    "${idx + 1}. $skuPrefix${entry.itemName}$wh — $basis: ${formatDisplayQty(entry.currentQty)} ${entry.uom} / Min: ${formatDisplayQty(entry.minOrderQty)} ${entry.uom} (Order +${formatDisplayQty(entry.deficitQty)} ${entry.uom})"
+                )
+            }
+            if (summary.lowStockItems.size > maxEntriesPerSection) {
+                appendLine("... +${summary.lowStockItems.size - maxEntriesPerSection} more low-stock SKUs")
+            }
+        }
+
+        if (summary.expiryAlertBatches.isNotEmpty()) {
+            appendLine()
+            appendLine("EXPIRING / EXPIRED BATCHES <= 30 DAYS (${summary.expiryAlertBatches.size}):")
+            summary.expiryAlertBatches.take(maxEntriesPerSection).forEachIndexed { idx, lot ->
+                val daysTag = when {
+                    lot.daysUntilExpiry == null -> lot.status.label
+                    lot.daysUntilExpiry < 0L -> "EXPIRED ${abs(lot.daysUntilExpiry)}d ago"
+                    lot.daysUntilExpiry == 0L -> "EXPIRES TODAY"
+                    else -> "${lot.daysUntilExpiry}d left"
+                }
+                val skuPrefix = lot.sku.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
+                appendLine(
+                    "${idx + 1}. $skuPrefix${lot.itemName} · Lot ${lot.batchNumber} (${lot.expiryDate} · $daysTag) — ${formatDisplayQty(lot.quantity)} ${lot.uom}"
+                )
+            }
+            if (summary.expiryAlertBatches.size > maxEntriesPerSection) {
+                appendLine("... +${summary.expiryAlertBatches.size - maxEntriesPerSection} more batches")
+            }
+        }
+    }.trim()
+
+    private class MutableTeamPerfAgg(
+        val uid: String,
+        var staffName: String,
+    ) {
+        val countedItemIds = mutableSetOf<String>()
+        val matchedItemIds = mutableSetOf<String>()
+        var lastActiveAtMillis: Long? = null
+    }
+
+    /**
+     * Computes per-worker SKUs Counted, Accuracy %, and Last Active Time for the active Count Session
+     * from current session items plus session-matching CountHistory timestamps/activity.
+     */
+    fun computeSessionTeamPerformance(
+        items: List<InventoryItem>,
+        history: List<CountHistory>,
+        workspace: Workspace? = null,
+    ): List<TeamPerformanceRow> {
+        val activeSessionId = workspace?.activeSessionId?.trim().orEmpty()
+        val aggMap = linkedMapOf<String, MutableTeamPerfAgg>()
+
+        fun keyAndName(uid: String, rawName: String): Pair<String, String> {
+            val cleanUid = uid.trim()
+            val resolvedName = rawName.trim().takeIf { it.isNotBlank() }
+                ?: cleanUid.takeIf { it.isNotBlank() }?.let { workspace?.memberDisplayName(it) }
+                ?: "Worker"
+            val key = cleanUid.ifBlank { "name:${resolvedName.lowercase(Locale.US)}" }
+            return key to resolvedName
+        }
+
+        val sessionItems = items.filter { item ->
+            item.isCounted &&
+                (activeSessionId.isBlank() ||
+                    item.countSessionId.isBlank() ||
+                    item.countSessionId == activeSessionId)
+        }
+
+        sessionItems.forEach { item ->
+            val (key, name) = keyAndName(item.countedByUid, item.countedByName)
+            val agg = aggMap.getOrPut(key) { MutableTeamPerfAgg(item.countedByUid.trim(), name) }
+            if (name != "Worker") agg.staffName = name
+            val itemKey = item.id.ifBlank { "${item.sku}:${item.name}" }
+            agg.countedItemIds.add(itemKey)
+            if (item.varianceStatus == CountVarianceStatus.MATCH) {
+                agg.matchedItemIds.add(itemKey)
+            }
+            val countedMs = item.lastCountedAt?.toDate()?.time
+            val prevCountedMs = agg.lastActiveAtMillis
+            if (countedMs != null && (prevCountedMs == null || countedMs > prevCountedMs)) {
+                agg.lastActiveAtMillis = countedMs
+            }
+        }
+
+        val sessionHistory = history.filter { entry ->
+            activeSessionId.isBlank() ||
+                entry.sessionId.isBlank() ||
+                entry.sessionId == activeSessionId
+        }
+        sessionHistory.forEach { entry ->
+            val (key, name) = keyAndName(entry.countedByUid, entry.countedByName)
+            val agg = aggMap[key] ?: MutableTeamPerfAgg(entry.countedByUid.trim(), name).also {
+                aggMap[key] = it
+            }
+            if (agg.countedItemIds.isEmpty()) {
+                val itemKey = entry.itemId.ifBlank { "${entry.sku}:${entry.itemName}" }
+                agg.countedItemIds.add(itemKey)
+                if (entry.varianceStatus == CountVarianceStatus.MATCH) {
+                    agg.matchedItemIds.add(itemKey)
+                }
+            }
+            val ts = entry.countedAt?.toDate()?.time
+            val prevActiveMs = agg.lastActiveAtMillis
+            if (ts != null && (prevActiveMs == null || ts > prevActiveMs)) {
+                agg.lastActiveAtMillis = ts
+            }
+        }
+
+        return aggMap.values
+            .map { agg ->
+                val total = agg.countedItemIds.size
+                val matched = agg.matchedItemIds.size
+                val accuracy = if (total > 0) {
+                    roundPercent1((matched.toDouble() * 100.0) / total.toDouble())
+                } else {
+                    0.0
+                }
+                TeamPerformanceRow(
+                    uid = agg.uid,
+                    staffName = agg.staffName,
+                    skusCounted = total,
+                    matchedSkus = matched,
+                    accuracyPercent = accuracy,
+                    lastActiveAtMillis = agg.lastActiveAtMillis,
+                )
+            }
+            .sortedWith(
+                compareByDescending<TeamPerformanceRow> { it.skusCounted }
+                    .thenByDescending { it.accuracyPercent }
+                    .thenByDescending { it.lastActiveAtMillis ?: 0L }
+                    .thenBy { it.staffName.lowercase(Locale.US) },
+            )
+    }
 }
+
+

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,8 +80,13 @@ import com.example.data.model.BatchExpiryStatus
 import com.example.data.model.CountHistory
 import com.example.data.model.CountVarianceStatus
 import com.example.ui.theme.DisplayDensity
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalDisplayDensity
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.erpSoftCardShadow
+import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.ui.theme.tabularMono
 import com.example.util.CountHistoryColumn
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
@@ -104,6 +110,9 @@ fun CountHistoryScreen(
     ) -> Unit,
     onClearAllFilters: () -> Unit,
     onExportHistoryCsv: () -> Unit,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
+    onLoadMore: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -147,9 +156,10 @@ fun CountHistoryScreen(
                 val model = uiState.data
                 val displayDensity = LocalDisplayDensity.current
                 val isCompact = displayDensity == DisplayDensity.COMPACT
+                val layout = rememberErpLayoutMetrics()
                 val semantic = LocalErpSemanticColors.current
-                val horizontalPad = 8.dp
-                val sectionGap = 8.dp
+                val horizontalPad = layout.screenHorizontalPad
+                val sectionGap = layout.elementGap
 
                 var localSearchQuery by remember { mutableStateOf(model.searchQuery) }
                 var previousModelSearchQuery by remember { mutableStateOf(model.searchQuery) }
@@ -196,37 +206,53 @@ fun CountHistoryScreen(
                     }.joinToString(" · ")
                 }
 
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .widthIn(max = 960.dp)
-                        .fillMaxSize(),
-                ) {
-                    val availableTableWidth = (maxWidth - (horizontalPad * 2)).coerceAtLeast(240.dp)
-                    val tableMetrics = rememberFittedHistoryTableMetrics(
-                        records = model.filteredRecords,
-                        availableWidth = availableTableWidth,
-                        density = displayDensity,
-                        visibleColumns = visibleColumns,
-                    )
-                    val tableScrollState = rememberScrollState()
+                val listState = rememberLazyListState()
+                AutoPaginationScrollTrigger(
+                    listState = listState,
+                    hasMoreItems = model.hasMoreItems,
+                    isLoadingMore = model.isLoadingMore,
+                    itemCount = model.filteredRecords.size,
+                    onLoadMore = onLoadMore,
+                )
 
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.Top,
+                ErpPullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = onRefresh,
+                ) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .widthIn(max = 960.dp)
+                            .align(Alignment.TopCenter)
+                            .fillMaxSize(),
                     ) {
+                        val availableTableWidth = (maxWidth - (horizontalPad * 2)).coerceAtLeast(240.dp)
+                        val tableMetrics = rememberFittedHistoryTableMetrics(
+                            records = model.filteredRecords,
+                            availableWidth = availableTableWidth,
+                            density = displayDensity,
+                            visibleColumns = visibleColumns,
+                        )
+                        val tableScrollState = rememberScrollState()
+
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = horizontalPad,
+                                end = horizontalPad,
+                                top = layout.screenTopPad,
+                                bottom = 96.dp,
+                            ),
+                            verticalArrangement = Arrangement.Top,
+                        ) {
                     item(key = "history_summary_card", contentType = "summary_card") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        ErpCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = sectionGap)
                                 .testTag("count_history_summary_card"),
                         ) {
                             Column(
-                                modifier = Modifier.padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
@@ -247,13 +273,12 @@ fun CountHistoryScreen(
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }
-                                    FilledTonalButton(
+                                    ErpSecondaryButton(
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onExportHistoryCsv()
                                         },
                                         enabled = model.allRecords.isNotEmpty(),
-                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.testTag("export_history_csv_button"),
                                     ) {
                                         Icon(
@@ -341,7 +366,7 @@ fun CountHistoryScreen(
                                         }
                                     },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = ErpTokens.ButtonShape,
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedContainerColor = MaterialTheme.colorScheme.surface,
                                         unfocusedContainerColor = MaterialTheme.colorScheme.surface,
@@ -353,10 +378,10 @@ fun CountHistoryScreen(
 
                                 OutlinedButton(
                                     onClick = { showFilterSheet = true },
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    shape = ErpTokens.ButtonShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
                                     modifier = Modifier
-                                        .height(if (isCompact) 42.dp else 46.dp)
+                                        .heightIn(min = ErpTokens.ButtonHeight)
                                         .testTag("history_open_filter_sheet_button"),
                                 ) {
                                     Icon(
@@ -413,8 +438,9 @@ fun CountHistoryScreen(
 
                             if (activeSummary.isNotBlank()) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                                    shape = RoundedCornerShape(10.dp),
+                                    color = semantic.primaryLight,
+                                    shape = ErpTokens.ButtonShape,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(
@@ -480,7 +506,7 @@ fun CountHistoryScreen(
                             CountHistoryTableHeaderRow(
                                 metrics = tableMetrics,
                                 horizontalScrollState = tableScrollState,
-                                recordCount = model.filteredRecords.size,
+                                recordCount = model.totalFilteredCount,
                                 totalCount = model.allRecords.size,
                             )
                         }
@@ -504,7 +530,23 @@ fun CountHistoryScreen(
                                 onClick = onRowClick,
                             )
                         }
+                        if (model.hasMoreItems || model.isLoadingMore || model.isOfflineCacheEnd) {
+                            item(key = "history_load_more", contentType = "pagination_footer") {
+                                PaginationFooterRow(
+                                    shownCount = model.filteredRecords.size,
+                                    totalLoadedCount = model.totalFilteredCount,
+                                    hasMoreItems = model.hasMoreItems,
+                                    isLoadingMore = model.isLoadingMore,
+                                    hasMoreLocal = model.hasMoreLocal,
+                                    isOfflineCacheEnd = model.isOfflineCacheEnd,
+                                    itemLabel = "audits",
+                                    testTagPrefix = "history",
+                                    onLoadMore = onLoadMore,
+                                )
+                            }
+                        }
                     }
+                }
                 }
                 }
 
@@ -773,12 +815,16 @@ private fun CountHistoryTableHeaderRow(
     totalCount: Int,
 ) {
     val safeCols = metrics.visibleColumns
-    val headerShape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+    val headerShape = RoundedCornerShape(
+        topStart = ErpTokens.CardRadius,
+        topEnd = ErpTokens.CardRadius,
+    )
     val headerFont = if (metrics.isCompact) 9.sp else 10.sp
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .erpSoftCardShadow(shape = headerShape)
             .clip(headerShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(
@@ -939,7 +985,14 @@ private fun CountHistoryTableRow(
     val cellFont = if (metrics.isCompact) 9.5.sp else 10.5.sp
     val nameFont = if (metrics.isCompact) 10.sp else 11.sp
     val pillFont = if (metrics.isCompact) 8.5.sp else 9.5.sp
-    val rowShape = if (isLastRow) RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp) else RoundedCornerShape(0.dp)
+    val rowShape = if (isLastRow) {
+        RoundedCornerShape(
+            bottomStart = ErpTokens.CardRadius,
+            bottomEnd = ErpTokens.CardRadius,
+        )
+    } else {
+        RoundedCornerShape(0.dp)
+    }
     val borderColor = MaterialTheme.colorScheme.outline
 
     Column(
@@ -986,18 +1039,53 @@ private fun CountHistoryTableRow(
                 )
             }
             if (CountHistoryColumn.ITEM_NAME in safeCols) {
-                Text(
-                    text = record.itemName,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = nameFont,
-                        lineHeight = if (metrics.isCompact) 13.sp else 14.sp,
-                    ),
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                val semantic = LocalErpSemanticColors.current
+                Column(
                     modifier = Modifier
                         .width(metrics.itemNameWidth)
                         .padding(horizontal = 3.dp),
-                )
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = record.itemName,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = nameFont,
+                            lineHeight = if (metrics.isCompact) 13.sp else 14.sp,
+                        ),
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (record.varianceReason.isNotBlank() || record.recountRequired) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (record.recountRequired) {
+                                Surface(
+                                    color = semantic.recountBg,
+                                    shape = RoundedCornerShape(4.dp),
+                                ) {
+                                    Text(
+                                        text = "RECOUNT",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = semantic.recountFg,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                            if (record.varianceReason.isNotBlank()) {
+                                Text(
+                                    text = record.varianceReason,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
             if (CountHistoryColumn.ERP_BAL in safeCols) {
                 Text(
@@ -1077,10 +1165,12 @@ private fun CountAuditDetailSheet(
 ) {
     val (varBg, varFg) = varianceColors(record.varianceStatus)
     val semantic = LocalErpSemanticColors.current
+    val layout = rememberErpLayoutMetrics()
     val resolvedUom = record.uom.ifBlank { "pcs" }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        shape = ErpTokens.BottomSheetShape,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(
@@ -1088,10 +1178,10 @@ private fun CountAuditDetailSheet(
                 .fillMaxWidth()
                 .heightIn(max = 660.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp)
+                .padding(horizontal = layout.screenHorizontalPad)
                 .padding(bottom = 24.dp)
                 .testTag("count_audit_detail_sheet"),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // Top Header
             Row(
@@ -1163,8 +1253,8 @@ private fun CountAuditDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = ErpTokens.ButtonShape,
                     modifier = Modifier.weight(1f),
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
@@ -1184,8 +1274,8 @@ private fun CountAuditDetailSheet(
                     }
                 }
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                    shape = RoundedCornerShape(10.dp),
+                    color = semantic.primaryLight,
+                    shape = ErpTokens.ButtonShape,
                     modifier = Modifier.weight(1f),
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
@@ -1207,7 +1297,7 @@ private fun CountAuditDetailSheet(
                 }
                 Surface(
                     color = varBg,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ErpTokens.ButtonShape,
                     modifier = Modifier.weight(0.9f),
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
@@ -1273,14 +1363,11 @@ private fun CountAuditDetailSheet(
             }
 
             // Audit Metadata Surface
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ErpCard(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
-                    modifier = Modifier.padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
@@ -1311,6 +1398,38 @@ private fun CountAuditDetailSheet(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
+                    }
+                    if (record.recountRequired) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+                        Surface(
+                            color = semantic.recountBg,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(0.75.dp, semantic.recountBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "RECOUNT FLAGGED · Variance exceeded workspace tolerance at count time",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = semantic.recountFg,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                    if (record.varianceReason.isNotBlank()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+                        Text(
+                            text = "VARIANCE REASON",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = varFg,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = record.varianceReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                     if (record.packageSummary.isNotBlank()) {
                         HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
@@ -1347,9 +1466,11 @@ private fun CountAuditDetailSheet(
             if (record.batchBreakdown.isNotEmpty()) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ErpTokens.CardShape,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .erpSoftCardShadow(shape = ErpTokens.CardShape),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -1491,9 +1612,11 @@ private fun CountAuditDetailSheet(
             if (record.warehouseBreakdown.isNotEmpty() || record.locationBreakdown.isNotEmpty()) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ErpTokens.CardShape,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .erpSoftCardShadow(shape = ErpTokens.CardShape),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -1600,12 +1723,9 @@ private fun CountAuditDetailSheet(
                 }
             }
 
-            OutlinedButton(
+            ErpSecondaryButton(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(42.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Close")
             }

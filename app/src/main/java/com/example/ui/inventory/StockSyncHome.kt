@@ -1,5 +1,6 @@
 package com.example.ui.inventory
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +49,8 @@ import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
@@ -55,6 +58,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,7 +67,9 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.PermanentNavigationDrawer
@@ -81,6 +87,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +95,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -113,11 +121,20 @@ import com.example.ui.theme.CompactStockSyncTypography
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.DisplayDensity
 import com.example.ui.theme.DisplayDensityPreferences
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpDangerButton
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
+import com.example.ui.theme.HighContrastPreferences
 import com.example.ui.theme.LocalDisplayDensity
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.StockSyncTheme
 import com.example.ui.theme.StockSyncTypography
+import com.example.util.AuditPdfReportGenerator
 import com.example.util.NetworkMonitor
 import com.example.util.PhysicalCountCsvExporter
+import com.example.util.SharedPrefsSyncCursorStore
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
@@ -147,6 +164,7 @@ fun StockSyncHome(
                     repository = InventoryRepository(app),
                     currentUserId = currentUserId,
                     networkMonitor = NetworkMonitor(app),
+                    syncCursorStore = SharedPrefsSyncCursorStore(app),
                 )
             }
         },
@@ -156,17 +174,21 @@ fun StockSyncHome(
     val workspaces by viewModel.workspaces.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val isMutating by viewModel.isMutating.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val lastSyncWallTimeMs by viewModel.lastSyncWallTimeMs.collectAsStateWithLifecycle()
+    val lastDeltaSummary by viewModel.lastDeltaSummary.collectAsStateWithLifecycle()
     val globalSyncStatus by viewModel.globalSyncStatus.collectAsStateWithLifecycle()
     val hasPendingWrites by viewModel.hasPendingWrites.collectAsStateWithLifecycle()
 
     val isBlockedMember = activeWorkspace?.isMemberBlocked(currentUserId) == true
     val isWorkspaceOwner = activeWorkspace?.isOwner(currentUserId) ?: true
+    val isSupervisorOrOwner = activeWorkspace?.isSupervisorOrOwner(currentUserId) ?: true
     val isDestAllowed: (AppDestination) -> Boolean = { dest ->
         activeWorkspace?.isDestinationAllowed(currentUserId, dest.name) ?: true
     }
     val rootDestination = remember(activeWorkspace, currentUserId) {
         val ws = activeWorkspace
-        if (ws == null || ws.isOwner(currentUserId)) {
+        if (ws == null || ws.isSupervisorOrOwner(currentUserId)) {
             AppDestination.DASHBOARD
         } else {
             listOf(
@@ -190,12 +212,14 @@ fun StockSyncHome(
     var showWorkspaceDropdown by remember { mutableStateOf(false) }
     var showContextHelpDialog by remember { mutableStateOf(false) }
     var showSignOutPendingWarning by remember { mutableStateOf(false) }
+    var auditCheckRequestTrigger by remember { mutableIntStateOf(0) }
     var displayDensity by remember(context) { mutableStateOf(DisplayDensityPreferences.load(context)) }
+    var highContrastMode by remember(context) { mutableStateOf(HighContrastPreferences.load(context)) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
     LaunchedEffect(
         activeWorkspace?.id,
-        isWorkspaceOwner,
+        isSupervisorOrOwner,
         isBlockedMember,
         currentDestination,
         requestedDestinationNonce,
@@ -206,7 +230,7 @@ fun StockSyncHome(
             AppDestination.entries.firstOrNull { it.name == name }
         }
         if (ws != null) {
-            val roleKey = "${ws.id}:${ws.isOwner(currentUserId)}"
+            val roleKey = "${ws.id}:${ws.isSupervisorOrOwner(currentUserId)}"
             if (lastInitWorkspaceRoleKey != roleKey) {
                 lastInitWorkspaceRoleKey = roleKey
                 if (requestedDest == null) {
@@ -262,7 +286,7 @@ fun StockSyncHome(
         } else {
             UiState.Loading
         }
-    val activityState: UiState<List<StockActivity>> =
+    val activityState: UiState<ActivityFeedUiModel> =
         if (!isBlockedMember && currentDestination == AppDestination.ACTIVITY) {
             viewModel.activityState.collectAsStateWithLifecycle().value
         } else {
@@ -272,7 +296,7 @@ fun StockSyncHome(
         !isBlockedMember && (
             currentDestination == AppDestination.COUNT_HISTORY ||
                 inspectingItemId != null ||
-                (currentDestination == AppDestination.SETTINGS && isWorkspaceOwner)
+                (currentDestination == AppDestination.SETTINGS && isSupervisorOrOwner)
             )
     ) {
         viewModel.countHistoryState.collectAsStateWithLifecycle().value
@@ -352,16 +376,17 @@ fun StockSyncHome(
         }
     }
 
-    LaunchedEffect(currentDestination, inspectingItemId, isBlockedMember, isWorkspaceOwner) {
+    LaunchedEffect(currentDestination, inspectingItemId, isBlockedMember, isSupervisorOrOwner) {
         viewModel.setLazyListenersActive(
             historyActive = !isBlockedMember && (
                 inspectingItemId != null ||
                     currentDestination == AppDestination.DASHBOARD ||
                     currentDestination == AppDestination.COUNT_HISTORY ||
-                    (currentDestination == AppDestination.SETTINGS && isWorkspaceOwner)
+                    (currentDestination == AppDestination.SETTINGS && isSupervisorOrOwner)
                 ),
             chatActive = !isBlockedMember && currentDestination == AppDestination.TEAM_CHAT,
             activityActive = !isBlockedMember && currentDestination == AppDestination.ACTIVITY,
+            dashboardActive = !isBlockedMember && currentDestination == AppDestination.DASHBOARD,
         )
     }
 
@@ -376,6 +401,35 @@ fun StockSyncHome(
 
     val inspectedItem = inspectingItemId?.let { targetId ->
         availableItems.firstOrNull { it.id == targetId }
+    }
+
+    val triggerGenerateAuditPdf: () -> Unit = {
+        val targetWorkspace = activeWorkspace
+        scope.launch {
+            val targetItems = viewModel.getAllItemsForExport()
+            val result = withContext(Dispatchers.IO) {
+                AuditPdfReportGenerator.generatePdfFile(
+                    context = context,
+                    workspace = targetWorkspace,
+                    items = targetItems,
+                )
+            }
+            result.onSuccess { pdfFile ->
+                val sessionLabel = targetWorkspace?.resolvedSessionTitle ?: "Audit"
+                val shareIntent = AuditPdfReportGenerator.buildShareIntent(
+                    context = context,
+                    pdfFile = pdfFile,
+                    sessionTitle = sessionLabel,
+                )
+                runCatching {
+                    context.startActivity(Intent.createChooser(shareIntent, "Share PDF Audit Report"))
+                }.onFailure { err ->
+                    snackbarHostState.showSnackbar(err.localizedMessage ?: "No PDF viewer or share app available")
+                }
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar(err.localizedMessage ?: "Unable to generate PDF audit report")
+            }
+        }
     }
 
     val currentUser = Firebase.auth.currentUser
@@ -411,7 +465,7 @@ fun StockSyncHome(
             activeWorkspace = activeWorkspace,
             currentDestination = currentDestination,
             isBlockedMember = isBlockedMember,
-            isWorkspaceOwner = isWorkspaceOwner,
+            isSupervisorOrOwner = isSupervisorOrOwner,
             allowedDestinations = allowedDestinations,
             skuCount = availableItems.size,
             countedSkus = countSummary?.countedSkus ?: 0,
@@ -451,14 +505,13 @@ fun StockSyncHome(
         val effectiveDensity = if (maxWidth < 370.dp) DisplayDensity.COMPACT else displayDensity
         val activeTypography = if (isCompactOrNarrow) CompactStockSyncTypography else StockSyncTypography
 
-        CompositionLocalProvider(
-            LocalDisplayDensity provides effectiveDensity,
-            LocalDensity provides clampedDensity,
+        StockSyncTheme(
+            highContrastMode = highContrastMode,
+            typography = activeTypography,
         ) {
-            MaterialTheme(
-                colorScheme = MaterialTheme.colorScheme,
-                shapes = MaterialTheme.shapes,
-                typography = activeTypography,
+            CompositionLocalProvider(
+                LocalDisplayDensity provides effectiveDensity,
+                LocalDensity provides clampedDensity,
             ) {
                 if (!isBlockedMember && inspectedItem != null) {
                     ItemDetailScreen(
@@ -523,7 +576,7 @@ fun StockSyncHome(
                             topBar = {
                                 Column {
                                     TopAppBar(
-                                        expandedHeight = 52.dp,
+                                        expandedHeight = 60.dp,
                                         colors = TopAppBarDefaults.topAppBarColors(
                                             containerColor = MaterialTheme.colorScheme.surface,
                                         ),
@@ -536,6 +589,7 @@ fun StockSyncHome(
                                                     Icon(
                                                         imageVector = Icons.Rounded.Menu,
                                                         contentDescription = "Open navigation sidebar",
+                                                        modifier = Modifier.size(ErpTokens.IconStandard),
                                                     )
                                                 }
                                             }
@@ -543,14 +597,25 @@ fun StockSyncHome(
                                         title = {
                                             Surface(
                                                 onClick = { if (workspaces.size > 1) showWorkspaceDropdown = true },
-                                                color = MaterialTheme.colorScheme.surface,
-                                                shape = RoundedCornerShape(10.dp),
-                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                                color = if (workspaces.size > 1) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.background
+                                                },
+                                                shape = ErpTokens.ButtonShape,
+                                                border = BorderStroke(
+                                                    width = 1.dp,
+                                                    color = if (workspaces.size > 1) {
+                                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                                    } else {
+                                                        MaterialTheme.colorScheme.outline
+                                                    },
+                                                ),
                                             ) {
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                                 ) {
                                                     Image(
                                                         painter = painterResource(id = R.drawable.markhor_logo),
@@ -570,6 +635,7 @@ fun StockSyncHome(
                                                             },
                                                             style = MaterialTheme.typography.titleSmall,
                                                             fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSurface,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
                                                         )
@@ -601,7 +667,8 @@ fun StockSyncHome(
                                                         Icon(
                                                             imageVector = Icons.Rounded.KeyboardArrowDown,
                                                             contentDescription = "Switch workspace",
-                                                            modifier = Modifier.size(18.dp),
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(ErpTokens.IconInline),
                                                         )
                                                     }
                                                 }
@@ -629,6 +696,37 @@ fun StockSyncHome(
                                                 compact = compactSyncPill,
                                                 modifier = Modifier.padding(end = 2.dp),
                                             )
+                                            if (!isBlockedMember && currentDestination == AppDestination.STOCK_COUNT) {
+                                                val auditReady = countSummary?.auditReadinessReport?.isReadyToLock ?: true
+                                                val semanticTop = LocalErpSemanticColors.current
+                                                IconButton(
+                                                    onClick = { auditCheckRequestTrigger++ },
+                                                    modifier = Modifier.testTag("topbar_audit_check_button"),
+                                                ) {
+                                                    BadgedBox(
+                                                        badge = {
+                                                            Badge(
+                                                                containerColor = if (auditReady) {
+                                                                    semanticTop.matchFg
+                                                                } else {
+                                                                    semanticTop.overageFg
+                                                                },
+                                                            )
+                                                        },
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.AutoMirrored.Rounded.FactCheck,
+                                                            contentDescription = "Audit Check",
+                                                            tint = if (auditReady) {
+                                                                semanticTop.matchFg
+                                                            } else {
+                                                                MaterialTheme.colorScheme.primary
+                                                            },
+                                                            modifier = Modifier.size(ErpTokens.IconStandard),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             if (!isBlockedMember && currentDestination in setOf(
                                                     AppDestination.STOCK_COUNT,
                                                     AppDestination.ITEM_SETUP,
@@ -645,6 +743,7 @@ fun StockSyncHome(
                                                         imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
                                                         contentDescription = "Quick help for ${currentDestination.title}",
                                                         tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(ErpTokens.IconStandard),
                                                     )
                                                 }
                                             }
@@ -663,13 +762,14 @@ fun StockSyncHome(
                                                         } else {
                                                             MaterialTheme.colorScheme.onSurfaceVariant
                                                         },
+                                                        modifier = Modifier.size(ErpTokens.IconStandard),
                                                     )
                                                 }
                                             }
                                         },
                                     )
                                     HorizontalDivider(
-                                        thickness = 0.5.dp,
+                                        thickness = 1.dp,
                                         color = MaterialTheme.colorScheme.outline,
                                     )
                                 }
@@ -677,15 +777,28 @@ fun StockSyncHome(
                             floatingActionButton = {
                                 if (activeWorkspace != null && !isBlockedMember) {
                                     when (currentDestination) {
-                                        AppDestination.WAREHOUSES -> if (isDestAllowed(AppDestination.WAREHOUSES)) {
+                                        AppDestination.WAREHOUSES -> if (isSupervisorOrOwner && isDestAllowed(AppDestination.WAREHOUSES)) {
                                             ExtendedFloatingActionButton(
                                                 onClick = { showAddWarehouseExternal = true },
-                                                containerColor = MaterialTheme.colorScheme.secondary,
-                                                contentColor = MaterialTheme.colorScheme.onSecondary,
+                                                containerColor = MaterialTheme.colorScheme.primary,
+                                                contentColor = Color.White,
+                                                shape = ErpTokens.CardShape,
+                                                elevation = FloatingActionButtonDefaults.elevation(
+                                                    defaultElevation = ErpTokens.FabElevation,
+                                                ),
                                                 icon = {
-                                                    Icon(Icons.Rounded.Add, contentDescription = "Add warehouse")
+                                                    Icon(
+                                                        Icons.Rounded.Add,
+                                                        contentDescription = "Add warehouse",
+                                                        modifier = Modifier.size(ErpTokens.IconStandard),
+                                                    )
                                                 },
-                                                text = { Text("Add Warehouse") },
+                                                text = {
+                                                    Text(
+                                                        "Add Warehouse",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                    )
+                                                },
                                                 modifier = Modifier.testTag("add_warehouse_fab"),
                                             )
                                         }
@@ -693,12 +806,25 @@ fun StockSyncHome(
                                         AppDestination.BATCHES -> if (availableItems.isNotEmpty() && isDestAllowed(AppDestination.BATCHES)) {
                                             ExtendedFloatingActionButton(
                                                 onClick = { showAddBatchExternal = true },
-                                                containerColor = MaterialTheme.colorScheme.secondary,
-                                                contentColor = MaterialTheme.colorScheme.onSecondary,
+                                                containerColor = MaterialTheme.colorScheme.primary,
+                                                contentColor = Color.White,
+                                                shape = ErpTokens.CardShape,
+                                                elevation = FloatingActionButtonDefaults.elevation(
+                                                    defaultElevation = ErpTokens.FabElevation,
+                                                ),
                                                 icon = {
-                                                    Icon(Icons.Rounded.Add, contentDescription = "Add batch lot")
+                                                    Icon(
+                                                        Icons.Rounded.Add,
+                                                        contentDescription = "Add batch lot",
+                                                        modifier = Modifier.size(ErpTokens.IconStandard),
+                                                    )
                                                 },
-                                                text = { Text("Add Batch") },
+                                                text = {
+                                                    Text(
+                                                        "Add Batch",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                    )
+                                                },
                                                 modifier = Modifier.testTag("add_batch_fab"),
                                             )
                                         }
@@ -711,7 +837,7 @@ fun StockSyncHome(
                                 if (!permanentSidebar && !isImeVisible && !isBlockedMember && visibleBottomTabs.size > 1) {
                                     Column {
                                         HorizontalDivider(
-                                            thickness = 0.5.dp,
+                                            thickness = 1.dp,
                                             color = MaterialTheme.colorScheme.outline,
                                         )
                                         NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
@@ -721,15 +847,25 @@ fun StockSyncHome(
                                                 NavigationBarItem(
                                                     selected = selected,
                                                     onClick = { currentDestination = dest },
+                                                    colors = NavigationBarItemDefaults.colors(
+                                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    ),
                                                     icon = {
                                                         Icon(
                                                             imageVector = tabIcon(tab, selected),
                                                             contentDescription = tab.label,
+                                                            modifier = Modifier.size(ErpTokens.IconBottomNav),
                                                         )
                                                     },
                                                     label = {
                                                         Text(
                                                             text = tab.label,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
                                                         )
@@ -785,6 +921,14 @@ fun StockSyncHome(
                                         viewModel.openInventoryWithCategory(category)
                                         currentDestination = AppDestination.INVENTORY
                                     },
+                                    onSelectAbcClassInventory = { abcClass ->
+                                        viewModel.openInventoryWithAbcClass(abcClass)
+                                        currentDestination = AppDestination.INVENTORY
+                                    },
+                                    onSelectLocationInventory = { location ->
+                                        viewModel.openInventoryWithLocation(location)
+                                        currentDestination = AppDestination.INVENTORY
+                                    },
                                     onOpenBatches = { currentDestination = AppDestination.BATCHES },
                                     onOpenBatchesWithFilter = { batchFilter ->
                                         viewModel.updateBatchSearchQuery("")
@@ -794,8 +938,22 @@ fun StockSyncHome(
                                     onInspectItem = { itemId ->
                                         if (availableItems.any { it.id == itemId }) {
                                             inspectingItemId = itemId
+                                        } else {
+                                            scope.launch {
+                                                val resolved = viewModel.resolveItemForDeepLink(itemId)
+                                                if (resolved != null) {
+                                                    inspectingItemId = resolved.id
+                                                } else {
+                                                    snackbarHostState.showSnackbar("SKU is not currently in this workspace")
+                                                }
+                                            }
                                         }
                                     },
+                                    onShareReorderToTeamChat = { summary ->
+                                        viewModel.shareReorderListToTeamChat(summary)
+                                    },
+                                    isRefreshing = isRefreshing,
+                                    onRefresh = viewModel::refreshActiveWorkspace,
                                 )
 
                                 AppDestination.INVENTORY -> InventoryListScreen(
@@ -805,6 +963,9 @@ fun StockSyncHome(
                                     onApplyFilters = viewModel::applyInventoryFilters,
                                     onClearFilters = viewModel::clearInventoryFilters,
                                     onInspectItem = { item -> inspectingItemId = item.id },
+                                    isRefreshing = isRefreshing,
+                                    onRefresh = viewModel::refreshActiveWorkspace,
+                                    onLoadMore = viewModel::loadMoreInventoryItems,
                                 )
 
                                 AppDestination.STOCK_COUNT -> StockCountScreen(
@@ -812,11 +973,15 @@ fun StockSyncHome(
                                     isMutating = isMutating,
                                     preselectedItemId = pendingCountItemId,
                                     onPreselectedItemConsumed = { pendingCountItemId = null },
+                                    auditCheckRequestTrigger = auditCheckRequestTrigger,
                                     onSearchChange = viewModel::updateCountSearchQuery,
                                     onQuickStatusSelect = viewModel::selectCountQuickStatusFilter,
                                     onApplyFilters = viewModel::applyStockCountFilters,
                                     onClearFilters = viewModel::clearStockCountFilters,
                                     onSavePhysicalCount = viewModel::savePhysicalCount,
+                                    onUpdateVarianceReason = viewModel::updateItemVarianceReason,
+                                    onVerifyRecount = viewModel::verifyAndApproveRecount,
+                                    onBulkConfirmZero = viewModel::bulkConfirmPendingZero,
                                     onSaveBatch = { editingBatch, item, batchNo, rcvdDate, mfgDate, expDate, qty, uom, pkgSummary, notes, whId, whName, syncCount, done ->
                                         viewModel.saveBatch(
                                             editingBatch = editingBatch,
@@ -838,6 +1003,9 @@ fun StockSyncHome(
                                     onDeleteBatch = { batch, syncCount ->
                                         viewModel.deleteBatch(batch = batch, syncItemPhysicalCount = syncCount)
                                     },
+                                    isRefreshing = isRefreshing,
+                                    onRefresh = viewModel::refreshActiveWorkspace,
+                                    onLoadMore = viewModel::loadMoreStockCountItems,
                                 )
 
                                 AppDestination.ITEM_SETUP -> WarehouseAbcSetupScreen(
@@ -845,6 +1013,9 @@ fun StockSyncHome(
                                     isMutating = isMutating,
                                     onAssignWarehouseToItems = viewModel::assignWarehouseToItems,
                                     onAssignAbcClassToItems = viewModel::assignAbcClassToItems,
+                                    onAssignMinOrderQtyToItems = viewModel::assignMinOrderQtyToItems,
+                                    onWarehouseFilterChange = viewModel::ensureWarehouseFilterItemsLoaded,
+                                    onLoadMore = viewModel::loadMoreInventoryItems,
                                 )
 
                                 AppDestination.TEAM_CHAT -> TeamChatScreen(
@@ -861,9 +1032,17 @@ fun StockSyncHome(
                                             inspectingItemId = itemId
                                         } else {
                                             scope.launch {
-                                                snackbarHostState.showSnackbar("Tagged item is not currently in this workspace")
+                                                val resolved = viewModel.resolveItemForDeepLink(itemId)
+                                                if (resolved != null) {
+                                                    inspectingItemId = resolved.id
+                                                } else {
+                                                    snackbarHostState.showSnackbar("Tagged item is not currently in this workspace")
+                                                }
                                             }
                                         }
+                                    },
+                                    onShowMessage = { msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
                                     },
                                 )
 
@@ -874,6 +1053,9 @@ fun StockSyncHome(
                                     onApplyAdvancedFilters = viewModel::applyHistoryAdvancedFilters,
                                     onClearAllFilters = viewModel::clearHistoryFilters,
                                     onExportHistoryCsv = { triggerExportHistoryCsv(true) },
+                                    isRefreshing = isRefreshing,
+                                    onRefresh = viewModel::refreshActiveWorkspace,
+                                    onLoadMore = viewModel::loadMoreHistory,
                                 )
 
                                 AppDestination.WAREHOUSES -> WarehousesScreen(
@@ -883,7 +1065,7 @@ fun StockSyncHome(
                                     onDeleteWarehouse = viewModel::deleteWarehouse,
                                     onViewWarehouseInventory = { warehouse ->
                                         if (isDestAllowed(AppDestination.INVENTORY)) {
-                                            viewModel.selectWarehouseFilter(warehouse.id)
+                                            viewModel.openInventoryWithWarehouse(warehouse.id)
                                             currentDestination = AppDestination.INVENTORY
                                         } else {
                                             scope.launch {
@@ -893,6 +1075,8 @@ fun StockSyncHome(
                                     },
                                     showAddDialogExternal = showAddWarehouseExternal,
                                     onDismissAddDialogExternal = { showAddWarehouseExternal = false },
+                                    onRefresh = viewModel::refreshActiveWorkspace,
+                                    onLoadMore = viewModel::loadMoreWorkspaceItems,
                                 )
 
                                 AppDestination.BATCHES -> BatchesScreen(
@@ -924,9 +1108,18 @@ fun StockSyncHome(
                                     },
                                     showAddDialogExternal = showAddBatchExternal,
                                     onDismissAddDialogExternal = { showAddBatchExternal = false },
+                                    isRefreshing = isRefreshing,
+                                    onRefresh = viewModel::refreshActiveWorkspace,
+                                    onLoadMore = viewModel::loadMoreBatches,
+                                    onResolveItemById = viewModel::resolveItemForDeepLink,
                                 )
 
-                                AppDestination.ACTIVITY -> ActivityFeedScreen(uiState = activityState)
+                                AppDestination.ACTIVITY -> ActivityFeedScreen(
+                                    uiState = activityState,
+                                    isRefreshing = isRefreshing,
+                                    onRefresh = viewModel::refreshActiveWorkspace,
+                                    onLoadMore = viewModel::loadMoreActivity,
+                                )
 
                                 AppDestination.TEAM -> TeamWorkspaceScreen(
                                     activeWorkspace = activeWorkspace,
@@ -966,6 +1159,8 @@ fun StockSyncHome(
                                     warehouses = availableWarehouses,
                                     categories = inventoryModel?.categories.orEmpty(),
                                     allItems = availableItems,
+                                    batchesByItemId = countSummary?.batchesByItemId
+                                        ?: inventoryModel?.batchesByItemId.orEmpty(),
                                     countSessions = countSummary?.countSessions.orEmpty(),
                                     sessionCountedSkus = countSummary?.sessionCountedSkus ?: (countSummary?.countedSkus ?: 0),
                                     sessionTotalSkus = countSummary?.sessionTotalSkus ?: availableItems.size,
@@ -973,11 +1168,17 @@ fun StockSyncHome(
                                     userEmail = email,
                                     isOnline = isOnline,
                                     isWorkspaceOwner = isWorkspaceOwner,
+                                    isSupervisorOrOwner = isSupervisorOrOwner,
                                     canOpenCountHistory = isDestAllowed(AppDestination.COUNT_HISTORY),
                                     canOpenWarehouses = isDestAllowed(AppDestination.WAREHOUSES),
                                     canOpenBatches = isDestAllowed(AppDestination.BATCHES),
                                     isMutating = isMutating,
                                     onToggleBlindCountMode = viewModel::toggleBlindCountMode,
+                                    onUpdateVarianceTolerance = { tol ->
+                                        viewModel.updateVarianceTolerancePct(tol)
+                                    },
+                                    onToggleMemberSupervisorRole = viewModel::toggleMemberSupervisorRole,
+                                    onBulkConfirmZero = viewModel::bulkConfirmPendingZero,
                                     onStartNewSession = viewModel::startNewCountSession,
                                     onToggleSessionLock = viewModel::toggleCountSessionLock,
                                     displayDensity = displayDensity,
@@ -985,17 +1186,50 @@ fun StockSyncHome(
                                         displayDensity = selected
                                         DisplayDensityPreferences.save(context, selected)
                                     },
+                                    highContrastMode = highContrastMode,
+                                    onHighContrastModeChange = { enabled ->
+                                        highContrastMode = enabled
+                                        HighContrastPreferences.save(context, enabled)
+                                    },
                                     onExportPhysicalCountCsv = triggerExportCsv,
                                     onExportCountHistoryCsv = { triggerExportHistoryCsv(false) },
+                                    onGenerateAuditPdf = triggerGenerateAuditPdf,
                                     onOpenWarehouseAbcSetup = { currentDestination = AppDestination.ITEM_SETUP },
                                     onOpenCountHistory = { currentDestination = AppDestination.COUNT_HISTORY },
                                     onOpenWarehouses = { currentDestination = AppDestination.WAREHOUSES },
                                     onOpenBatches = { currentDestination = AppDestination.BATCHES },
                                     onOpenTeamWorkspaces = { currentDestination = AppDestination.TEAM },
                                     onOpenUserGuide = { currentDestination = AppDestination.USER_GUIDE },
+                                    auditReport = countSummary?.auditReadinessReport,
+                                    onOpenPendingStockCount = {
+                                        viewModel.clearStockCountFilters()
+                                        viewModel.selectCountQuickStatusFilter(QuickCountStatusFilter.PENDING)
+                                        currentDestination = AppDestination.STOCK_COUNT
+                                    },
+                                    onOpenCountItem = { targetId ->
+                                        if (availableItems.any { it.id == targetId }) {
+                                            pendingCountItemId = targetId
+                                            currentDestination = AppDestination.STOCK_COUNT
+                                        } else {
+                                            scope.launch {
+                                                val resolved = viewModel.resolveItemForDeepLink(targetId)
+                                                if (resolved != null) {
+                                                    pendingCountItemId = resolved.id
+                                                    currentDestination = AppDestination.STOCK_COUNT
+                                                } else {
+                                                    snackbarHostState.showSnackbar("SKU is not currently in this workspace")
+                                                }
+                                            }
+                                        }
+                                    },
                                     onShowMessage = { msg ->
                                         scope.launch { snackbarHostState.showSnackbar(msg) }
                                     },
+                                    isRefreshing = isRefreshing,
+                                    lastSyncWallTimeMs = lastSyncWallTimeMs,
+                                    lastDeltaSummary = lastDeltaSummary,
+                                    onSyncDeltaNow = viewModel::refreshActiveWorkspace,
+                                    onForceFullResync = viewModel::forceFullResync,
                                     onSignOut = attemptSignOut,
                                 )
 
@@ -1021,19 +1255,27 @@ fun StockSyncHome(
         if (showSignOutPendingWarning) {
             AlertDialog(
                 onDismissRequest = { showSignOutPendingWarning = false },
-                title = { Text("Unsynced Counts Waiting to Upload") },
+                shape = ErpTokens.DialogShape,
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        "Unsynced Counts Waiting to Upload",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                },
                 text = {
                     Text(
-                        "You have offline stock counts or edits saved locally on this phone that haven't finished uploading to the cloud yet. Signing out now could discard pending local changes."
+                        "You have offline stock counts or edits saved locally on this phone that haven't finished uploading to the cloud yet. Signing out now could discard pending local changes.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 },
                 confirmButton = {
-                    Button(
+                    ErpDangerButton(
                         onClick = {
                             showSignOutPendingWarning = false
                             signOut(credentialManager = credentialManager, scope = scope)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonAlert),
                         modifier = Modifier.testTag("confirm_signout_pending_button"),
                     ) {
                         Text("Sign Out Anyway")
@@ -1042,6 +1284,7 @@ fun StockSyncHome(
                 dismissButton = {
                     TextButton(
                         onClick = { showSignOutPendingWarning = false },
+                        shape = ErpTokens.ButtonShape,
                         modifier = Modifier.testTag("stay_and_sync_button"),
                     ) {
                         Text("Stay & Sync")
@@ -1104,54 +1347,49 @@ private fun BlockedWorkspaceAccessScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(horizontal = 20.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ErpCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("blocked_member_screen"),
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Surface(
                     color = semantic.overageBg,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ErpTokens.CardShape,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Block,
                         contentDescription = "Access blocked by Admin",
                         tint = semantic.overageFg,
                         modifier = Modifier
-                            .padding(12.dp)
+                            .padding(14.dp)
                             .size(32.dp),
                     )
                 }
                 Text(
                     text = "Mobile Access Blocked by Admin",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
                     text = "The Admin for \"${workspace.name}\" has temporarily paused mobile access for your account. Contact your warehouse supervisor to restore access, or switch/leave this workspace.",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 if (otherWorkspaces.isNotEmpty()) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Button(
+                        ErpPrimaryButton(
                             onClick = { showSwitchMenu = true },
                             enabled = !isMutating,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("blocked_switch_workspace_button"),
@@ -1159,7 +1397,7 @@ private fun BlockedWorkspaceAccessScreen(
                             Icon(
                                 imageVector = Icons.Rounded.SwapHoriz,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(ErpTokens.IconInline),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Switch Workspace (${otherWorkspaces.size})")
@@ -1182,12 +1420,11 @@ private fun BlockedWorkspaceAccessScreen(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OutlinedButton(
+                    ErpSecondaryButton(
                         onClick = onLeaveWorkspace,
                         enabled = !isMutating,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("blocked_leave_workspace_button"),
@@ -1195,14 +1432,13 @@ private fun BlockedWorkspaceAccessScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(ErpTokens.IconInline),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Leave Workspace")
+                        Text("Leave", maxLines = 1)
                     }
-                    OutlinedButton(
+                    ErpSecondaryButton(
                         onClick = onSignOut,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("blocked_signout_button"),
@@ -1210,10 +1446,10 @@ private fun BlockedWorkspaceAccessScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Logout,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(ErpTokens.IconInline),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Sign Out")
+                        Text("Sign Out", maxLines = 1)
                     }
                 }
             }
@@ -1226,7 +1462,7 @@ private fun MarkhorSidebarContent(
     activeWorkspace: Workspace?,
     currentDestination: AppDestination,
     isBlockedMember: Boolean,
-    isWorkspaceOwner: Boolean,
+    isSupervisorOrOwner: Boolean,
     allowedDestinations: Set<AppDestination>,
     skuCount: Int,
     countedSkus: Int,
@@ -1239,18 +1475,25 @@ private fun MarkhorSidebarContent(
     onSelectDestination: (AppDestination) -> Unit,
     onSignOut: () -> Unit,
 ) {
+    val drawerItemColors = NavigationDrawerItemDefaults.colors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedIconColor = MaterialTheme.colorScheme.primary,
+        selectedTextColor = MaterialTheme.colorScheme.primary,
+        selectedBadgeColor = MaterialTheme.colorScheme.primary,
+        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        unselectedTextColor = MaterialTheme.colorScheme.onSurface,
+        unselectedBadgeColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         // Brand Header
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ErpCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 8.dp),
@@ -1258,7 +1501,6 @@ private fun MarkhorSidebarContent(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(12.dp),
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.markhor_logo),
@@ -1266,7 +1508,7 @@ private fun MarkhorSidebarContent(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp)),
+                        .clip(ErpTokens.ButtonShape),
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1290,7 +1532,7 @@ private fun MarkhorSidebarContent(
             SidebarSectionLabel("ACCESS STATUS")
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(10.dp),
+                shape = ErpTokens.ButtonShape,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -1299,7 +1541,7 @@ private fun MarkhorSidebarContent(
                     text = "Mobile access paused by Admin for this workspace.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(10.dp),
+                    modifier = Modifier.padding(12.dp),
                 )
             }
         } else {
@@ -1308,7 +1550,9 @@ private fun MarkhorSidebarContent(
                 NavigationDrawerItem(
                     selected = currentDestination == AppDestination.DASHBOARD,
                     onClick = { onSelectDestination(AppDestination.DASHBOARD) },
-                    icon = { Icon(Icons.Rounded.Dashboard, contentDescription = null) },
+                    colors = drawerItemColors,
+                    shape = ErpTokens.ButtonShape,
+                    icon = { Icon(Icons.Rounded.Dashboard, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                     label = { Text("Dashboard") },
                     modifier = Modifier.testTag("sidebar_dashboard"),
                 )
@@ -1331,7 +1575,9 @@ private fun MarkhorSidebarContent(
                     NavigationDrawerItem(
                         selected = currentDestination == AppDestination.INVENTORY,
                         onClick = { onSelectDestination(AppDestination.INVENTORY) },
-                        icon = { Icon(Icons.Rounded.Inventory2, contentDescription = null) },
+                        colors = drawerItemColors,
+                        shape = ErpTokens.ButtonShape,
+                        icon = { Icon(Icons.Rounded.Inventory2, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                         label = { Text("Inventory Master") },
                         badge = { Text(skuCount.toString()) },
                         modifier = Modifier.testTag("sidebar_inventory"),
@@ -1341,7 +1587,9 @@ private fun MarkhorSidebarContent(
                     NavigationDrawerItem(
                         selected = currentDestination == AppDestination.STOCK_COUNT,
                         onClick = { onSelectDestination(AppDestination.STOCK_COUNT) },
-                        icon = { Icon(Icons.AutoMirrored.Rounded.FactCheck, contentDescription = null) },
+                        colors = drawerItemColors,
+                        shape = ErpTokens.ButtonShape,
+                        icon = { Icon(Icons.AutoMirrored.Rounded.FactCheck, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                         label = { Text("Physical Stock Count") },
                         badge = { Text("$countedSkus/$skuCount") },
                         modifier = Modifier.testTag("sidebar_stock_count"),
@@ -1351,7 +1599,9 @@ private fun MarkhorSidebarContent(
                     NavigationDrawerItem(
                         selected = currentDestination == AppDestination.ITEM_SETUP,
                         onClick = { onSelectDestination(AppDestination.ITEM_SETUP) },
-                        icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                        colors = drawerItemColors,
+                        shape = ErpTokens.ButtonShape,
+                        icon = { Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                         label = { Text("Warehouse & ABC Setup") },
                         modifier = Modifier.testTag("sidebar_item_setup"),
                     )
@@ -1360,7 +1610,9 @@ private fun MarkhorSidebarContent(
                     NavigationDrawerItem(
                         selected = currentDestination == AppDestination.COUNT_HISTORY,
                         onClick = { onSelectDestination(AppDestination.COUNT_HISTORY) },
-                        icon = { Icon(Icons.Rounded.History, contentDescription = null) },
+                        colors = drawerItemColors,
+                        shape = ErpTokens.ButtonShape,
+                        icon = { Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                         label = { Text("Count History") },
                         badge = { Text(totalAudits.toString()) },
                         modifier = Modifier.testTag("sidebar_count_history"),
@@ -1370,7 +1622,9 @@ private fun MarkhorSidebarContent(
                     NavigationDrawerItem(
                         selected = currentDestination == AppDestination.BATCHES,
                         onClick = { onSelectDestination(AppDestination.BATCHES) },
-                        icon = { Icon(Icons.Rounded.Science, contentDescription = null) },
+                        colors = drawerItemColors,
+                        shape = ErpTokens.ButtonShape,
+                        icon = { Icon(Icons.Rounded.Science, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                         label = { Text("Batches & Expiry") },
                         badge = { Text(batchCount.toString()) },
                         modifier = Modifier.testTag("sidebar_batches"),
@@ -1380,7 +1634,9 @@ private fun MarkhorSidebarContent(
                     NavigationDrawerItem(
                         selected = currentDestination == AppDestination.WAREHOUSES,
                         onClick = { onSelectDestination(AppDestination.WAREHOUSES) },
-                        icon = { Icon(Icons.Rounded.Warehouse, contentDescription = null) },
+                        colors = drawerItemColors,
+                        shape = ErpTokens.ButtonShape,
+                        icon = { Icon(Icons.Rounded.Warehouse, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                         label = { Text("Warehouses (Depot)") },
                         badge = { Text(warehouseCount.toString()) },
                         modifier = Modifier.testTag("sidebar_warehouses"),
@@ -1395,7 +1651,9 @@ private fun MarkhorSidebarContent(
                 NavigationDrawerItem(
                     selected = currentDestination == AppDestination.TEAM_CHAT,
                     onClick = { onSelectDestination(AppDestination.TEAM_CHAT) },
-                    icon = { Icon(Icons.Rounded.Forum, contentDescription = null) },
+                    colors = drawerItemColors,
+                    shape = ErpTokens.ButtonShape,
+                    icon = { Icon(Icons.Rounded.Forum, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                     label = { Text("Team Chat") },
                     badge = if (teamChatCount > 0) {
                         { Text(teamChatCount.toString()) }
@@ -1409,7 +1667,9 @@ private fun MarkhorSidebarContent(
                 NavigationDrawerItem(
                     selected = currentDestination == AppDestination.ACTIVITY,
                     onClick = { onSelectDestination(AppDestination.ACTIVITY) },
-                    icon = { Icon(Icons.Rounded.Timeline, contentDescription = null) },
+                    colors = drawerItemColors,
+                    shape = ErpTokens.ButtonShape,
+                    icon = { Icon(Icons.Rounded.Timeline, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                     label = { Text("Activity Feed") },
                     modifier = Modifier.testTag("sidebar_activity"),
                 )
@@ -1418,7 +1678,9 @@ private fun MarkhorSidebarContent(
                 NavigationDrawerItem(
                     selected = currentDestination == AppDestination.TEAM,
                     onClick = { onSelectDestination(AppDestination.TEAM) },
-                    icon = { Icon(Icons.Rounded.Group, contentDescription = null) },
+                    colors = drawerItemColors,
+                    shape = ErpTokens.ButtonShape,
+                    icon = { Icon(Icons.Rounded.Group, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                     label = { Text("Team & Workspaces") },
                     modifier = Modifier.testTag("sidebar_team"),
                 )
@@ -1427,8 +1689,10 @@ private fun MarkhorSidebarContent(
                 NavigationDrawerItem(
                     selected = currentDestination == AppDestination.SETTINGS,
                     onClick = { onSelectDestination(AppDestination.SETTINGS) },
-                    icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                    label = { Text(if (isWorkspaceOwner) "Settings & Reports" else "Settings & Density") },
+                    colors = drawerItemColors,
+                    shape = ErpTokens.ButtonShape,
+                    icon = { Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
+                    label = { Text(if (isSupervisorOrOwner) "Settings & Reports" else "Settings & Density") },
                     modifier = Modifier.testTag("sidebar_settings"),
                 )
             }
@@ -1436,47 +1700,58 @@ private fun MarkhorSidebarContent(
                 NavigationDrawerItem(
                     selected = currentDestination == AppDestination.USER_GUIDE,
                     onClick = { onSelectDestination(AppDestination.USER_GUIDE) },
-                    icon = { Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null) },
+                    colors = drawerItemColors,
+                    shape = ErpTokens.ButtonShape,
+                    icon = { Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, modifier = Modifier.size(ErpTokens.IconStandard)) },
                     label = { Text("User Guide / How to Use") },
                     modifier = Modifier.testTag("sidebar_user_guide"),
                 )
             }
         }
 
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         Spacer(modifier = Modifier.height(8.dp))
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+        ErpCard(
+            containerColor = MaterialTheme.colorScheme.background,
+            elevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(
-                text = userDisplayName.ifBlank { "Signed-In Member" },
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (userEmail.isNotBlank()) {
-                Text(
-                    text = userEmail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            TextButton(
-                onClick = onSignOut,
-                modifier = Modifier.padding(top = 2.dp),
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Logout,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Sign Out")
+                Column {
+                    Text(
+                        text = userDisplayName.ifBlank { "Signed-In Member" },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (userEmail.isNotBlank()) {
+                        Text(
+                            text = userEmail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                ErpSecondaryButton(
+                    onClick = onSignOut,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Logout,
+                        contentDescription = null,
+                        modifier = Modifier.size(ErpTokens.IconInline),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Sign Out")
+                }
             }
         }
     }

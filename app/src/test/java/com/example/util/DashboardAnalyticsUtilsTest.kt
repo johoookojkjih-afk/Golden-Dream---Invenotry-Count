@@ -1,9 +1,12 @@
 package com.example.util
 
+import com.example.data.model.AbcPriorityClass
 import com.example.data.model.CountHistory
 import com.example.data.model.InventoryItem
+import com.example.data.model.LocationCountBreakdown
 import com.example.data.model.StockBatch
 import com.example.data.model.Warehouse
+import com.example.data.model.Workspace
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -343,4 +346,277 @@ class DashboardAnalyticsUtilsTest {
         assertEquals("AER00005", entries[1].sku)
         assertEquals(15.25, entries[1].variance, 0.0001)
     }
+
+    @Test
+    fun computeAbcClassAnalytics_computesCompletionAndAccuracyPerClass() {
+        val items = listOf(
+            InventoryItem(id = "1", sku = "A1", abcClass = "A", inStockQty = 100.0, physicalCountQty = 100.0),
+            InventoryItem(id = "2", sku = "A2", abcClass = "A", inStockQty = 50.0, physicalCountQty = 45.0),
+            InventoryItem(id = "3", sku = "B1", abcClass = "B", inStockQty = 30.0, physicalCountQty = 30.0),
+            InventoryItem(id = "4", sku = "B2", abcClass = "B", inStockQty = 20.0, physicalCountQty = null),
+            InventoryItem(id = "5", sku = "C1", abcClass = "C", inStockQty = 10.0, physicalCountQty = null),
+        )
+
+        val abc = DashboardAnalyticsUtils.computeAbcClassAnalytics(items)
+        assertEquals(3, abc.size)
+        val classA = abc.first { it.abcClass == AbcPriorityClass.A }
+        assertEquals(2, classA.skuCount)
+        assertEquals(2, classA.countedSkus)
+        assertEquals(1, classA.matchedSkus)
+        assertEquals(100.0, classA.completionPercent, 0.0001)
+        assertEquals(50.0, classA.accuracyPercent, 0.0001)
+        assertEquals(-5.0, classA.netVariance, 0.0001)
+
+        val classB = abc.first { it.abcClass == AbcPriorityClass.B }
+        assertEquals(2, classB.skuCount)
+        assertEquals(1, classB.countedSkus)
+        assertEquals(50.0, classB.completionPercent, 0.0001)
+        assertEquals(100.0, classB.accuracyPercent, 0.0001)
+    }
+
+    @Test
+    fun computeTopLocations_mergesLocationCountsAndFallbackItemLocations() {
+        val items = listOf(
+            InventoryItem(
+                id = "1",
+                sku = "LOC1",
+                warehouseName = "Main Depot",
+                location = "Rack A",
+                inStockQty = 40.0,
+                physicalCountQty = 35.0,
+            ),
+            InventoryItem(
+                id = "2",
+                sku = "LOC2",
+                warehouseName = "Main Depot",
+                inStockQty = 60.0,
+                physicalCountQty = 60.0,
+                locationCounts = listOf(
+                    LocationCountBreakdown(locationName = "Rack A", warehouseName = "Main Depot", quantity = 25.0),
+                    LocationCountBreakdown(locationName = "Rack B", warehouseName = "Main Depot", quantity = 35.0),
+                ),
+            ),
+        )
+
+        val locs = DashboardAnalyticsUtils.computeTopLocations(items, limit = 5)
+        assertEquals(2, locs.size)
+        assertEquals("Rack A", locs[0].locationName)
+        assertEquals(60.0, locs[0].stockUnits, 0.0001)
+        assertEquals(2, locs[0].skuCount)
+        assertEquals(1, locs[0].shortageSkus)
+        assertEquals("Rack B", locs[1].locationName)
+        assertEquals(35.0, locs[1].stockUnits, 0.0001)
+    }
+
+    @Test
+    fun computeOperatorAuditSummaries_andConditionSplit_aggregateCorrectly() {
+        val history = listOf(
+            CountHistory(id = "h1", countedByName = "Alice", status = "MATCH", physicalCountQty = 20.0),
+            CountHistory(id = "h2", countedByName = "Alice", status = "SHORT", physicalCountQty = 10.0),
+            CountHistory(id = "h3", countedByName = "Bob", status = "MATCH", physicalCountQty = 50.0),
+        )
+        val ops = DashboardAnalyticsUtils.computeOperatorAuditSummaries(history)
+        assertEquals(2, ops.size)
+        assertEquals("Alice", ops[0].operatorName)
+        assertEquals(2, ops[0].auditCount)
+        assertEquals(50.0, ops[0].accuracyPercent, 0.0001)
+
+        val split = DashboardAnalyticsUtils.computeConditionSplit(
+            listOf(
+                InventoryItem(id = "1", inStockQty = 50.0, physicalCountQty = 50.0, goodCountQty = 45.0, damagedCountQty = 5.0),
+                InventoryItem(id = "2", inStockQty = 50.0, physicalCountQty = 50.0),
+            )
+        )
+        assertEquals(95.0, split.goodUnits, 0.0001)
+        assertEquals(5.0, split.damagedUnits, 0.0001)
+        assertEquals(95.0, split.usablePercent, 0.0001)
+        assertEquals(1, split.itemsWithDamage)
+    }
+
+    @Test
+    fun computeReorderAndExpiryAlerts_and_formatShareText_prioritizeDeficitsAndExpiry() {
+        val items = listOf(
+            InventoryItem(
+                id = "i1",
+                sku = "SOL-01",
+                name = "Acetone Drum",
+                warehouseName = "Main",
+                uom = "kg",
+                inStockQty = 80.0,
+                physicalCountQty = 25.0,
+                minOrderQty = 100.0,
+            ),
+            InventoryItem(
+                id = "i2",
+                sku = "RES-02",
+                name = "Alkyd Resin",
+                warehouseName = "Main",
+                uom = "kg",
+                inStockQty = 40.0,
+                physicalCountQty = null,
+                minOrderQty = 50.0,
+            ),
+            InventoryItem(
+                id = "i3",
+                sku = "PIG-03",
+                name = "White Pigment",
+                uom = "kg",
+                inStockQty = 30.0,
+                physicalCountQty = 65.0,
+                minOrderQty = 50.0,
+            ),
+            InventoryItem(
+                id = "i4",
+                sku = "NO-MIN",
+                name = "Zero Stock No Threshold",
+                inStockQty = 0.0,
+                minOrderQty = 0.0,
+            ),
+        )
+        val batches = listOf(
+            StockBatch(
+                id = "b_exp",
+                itemId = "i1",
+                sku = "SOL-01",
+                itemName = "Acetone Drum",
+                batchNumber = "LOT-EXP",
+                expiryDate = isoDateOffset(-3),
+                quantity = 10.0,
+                uom = "kg",
+            ),
+            StockBatch(
+                id = "b_soon",
+                itemId = "i2",
+                sku = "RES-02",
+                itemName = "Alkyd Resin",
+                batchNumber = "LOT-SOON",
+                expiryDate = isoDateOffset(12),
+                quantity = 20.0,
+                uom = "kg",
+            ),
+            StockBatch(
+                id = "b_zero",
+                itemId = "i2",
+                sku = "RES-02",
+                batchNumber = "LOT-EMPTY",
+                expiryDate = isoDateOffset(5),
+                quantity = 0.0,
+                uom = "kg",
+            ),
+            StockBatch(
+                id = "b_ok",
+                itemId = "i3",
+                sku = "PIG-03",
+                itemName = "White Pigment",
+                batchNumber = "LOT-OK",
+                expiryDate = isoDateOffset(120),
+                quantity = 50.0,
+                uom = "kg",
+            ),
+        )
+
+        val summary = DashboardAnalyticsUtils.computeReorderAndExpiryAlerts(items, batches)
+        assertEquals(2, summary.lowStockItems.size)
+        assertEquals(2, summary.expiryAlertBatches.size)
+        assertEquals(4, summary.totalAlerts)
+
+        // Largest % deficit sorts first: i1 has 75/100 (75%), i2 has 10/50 (20%)
+        assertEquals("SOL-01", summary.lowStockItems[0].sku)
+        assertEquals(75.0, summary.lowStockItems[0].deficitQty, 0.0001)
+        assertTrue(summary.lowStockItems[0].usesPhysicalCount)
+
+        assertEquals("RES-02", summary.lowStockItems[1].sku)
+        assertEquals(10.0, summary.lowStockItems[1].deficitQty, 0.0001)
+        assertTrue(!summary.lowStockItems[1].usesPhysicalCount)
+
+        // Expired lot first, then expiring soon; zero-qty and valid lots excluded
+        assertEquals("LOT-EXP", summary.expiryAlertBatches[0].batchNumber)
+        assertEquals("LOT-SOON", summary.expiryAlertBatches[1].batchNumber)
+
+        val shareText = DashboardAnalyticsUtils.formatReorderShareText("Lahore Plant", summary)
+        assertTrue(shareText.contains("Lahore Plant"))
+        assertTrue(shareText.contains("SOL-01"))
+        assertTrue(shareText.contains("+75 kg"))
+        assertTrue(shareText.contains("LOT-EXP"))
+        assertTrue(shareText.contains("LOT-SOON"))
+    }
+
+    @Test
+    fun computeSessionTeamPerformance_computesCountsAccuracyAndLastActiveForSession() {
+        val t1 = 1_770_000_100_000L
+        val t2 = 1_770_000_500_000L
+        val tOld = 1_760_000_000_000L
+        val ws = Workspace(
+            id = "ws1",
+            activeSessionId = "sess_q1",
+            memberNames = mapOf("u_bilal" to "Bilal"),
+        )
+        val items = listOf(
+            InventoryItem(
+                id = "i1",
+                sku = "S1",
+                inStockQty = 10.0,
+                physicalCountQty = 10.0,
+                countSessionId = "sess_q1",
+                countedByUid = "u_ayesha",
+                countedByName = "Ayesha",
+                lastCountedAt = Timestamp(Date(t1)),
+            ),
+            InventoryItem(
+                id = "i2",
+                sku = "S2",
+                inStockQty = 20.0,
+                physicalCountQty = 18.0,
+                countSessionId = "sess_q1",
+                countedByUid = "u_ayesha",
+                countedByName = "Ayesha",
+                lastCountedAt = Timestamp(Date(t2)),
+            ),
+            InventoryItem(
+                id = "i3",
+                sku = "S3",
+                inStockQty = 30.0,
+                physicalCountQty = 30.0,
+                countSessionId = "sess_q1",
+                countedByUid = "u_bilal",
+                countedByName = "",
+                lastCountedAt = Timestamp(Date(t1)),
+            ),
+            // Different session item ignored
+            InventoryItem(
+                id = "i4",
+                sku = "S4",
+                inStockQty = 5.0,
+                physicalCountQty = 5.0,
+                countSessionId = "sess_old",
+                countedByUid = "u_bilal",
+                countedByName = "Bilal",
+                lastCountedAt = Timestamp(Date(tOld)),
+            ),
+        )
+        val history = listOf(
+            CountHistory(
+                id = "h_old",
+                sessionId = "sess_old",
+                countedByUid = "u_bilal",
+                countedByName = "Bilal",
+                countedAt = Timestamp(Date(tOld)),
+            ),
+        )
+
+        val rows = DashboardAnalyticsUtils.computeSessionTeamPerformance(items, history, ws)
+        assertEquals(2, rows.size)
+        assertEquals("Ayesha", rows[0].staffName)
+        assertEquals(2, rows[0].skusCounted)
+        assertEquals(1, rows[0].matchedSkus)
+        assertEquals(50.0, rows[0].accuracyPercent, 0.0001)
+        assertEquals(t2, rows[0].lastActiveAtMillis)
+
+        assertEquals("Bilal", rows[1].staffName)
+        assertEquals(1, rows[1].skusCounted)
+        assertEquals(100.0, rows[1].accuracyPercent, 0.0001)
+        assertEquals(t1, rows[1].lastActiveAtMillis)
+    }
 }
+
+

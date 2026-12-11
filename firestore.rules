@@ -47,6 +47,16 @@ service cloud.firestore {
              get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid;
     }
 
+    function isWorkspaceSupervisor(workspaceId) {
+      return isWorkspaceMember(workspaceId) && (
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid ||
+        (
+          'supervisorUids' in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data &&
+          request.auth.uid in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.supervisorUids
+        )
+      );
+    }
+
     function isWorkspaceSessionLocked(workspaceId) {
       return exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
              'activeSessionStatus' in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data &&
@@ -62,6 +72,7 @@ service cloud.firestore {
 
     function isValidWorkspaceAuditFields(data) {
       return (!('blindCountMode' in data) || data.blindCountMode is bool) &&
+             (!('varianceTolerancePct' in data) || ((data.varianceTolerancePct is int || data.varianceTolerancePct is float) && data.varianceTolerancePct >= 0.1 && data.varianceTolerancePct <= 100.0)) &&
              (!('activeSessionId' in data) || (data.activeSessionId is string && data.activeSessionId.size() <= 128)) &&
              (!('activeSessionTitle' in data) || (data.activeSessionTitle is string && data.activeSessionTitle.size() <= 80)) &&
              (!('activeSessionStatus' in data) || data.activeSessionStatus in ['ACTIVE', 'LOCKED']) &&
@@ -79,6 +90,10 @@ service cloud.firestore {
                data.blockedMemberUids is list &&
                data.blockedMemberUids.size() <= 50 &&
                !(data.ownerId in data.blockedMemberUids)
+             )) &&
+             (!('supervisorUids' in data) || (
+               data.supervisorUids is list &&
+               data.supervisorUids.size() <= 50
              )) &&
              (!('teamAllowedModules' in data) || (
                data.teamAllowedModules is list &&
@@ -172,6 +187,11 @@ service cloud.firestore {
                   (data.locationCounts[0].packageSummary is string && data.locationCounts[0].packageSummary.size() <= 160))
                ))
              )) &&
+             (!('varianceReason' in data) || (data.varianceReason is string && data.varianceReason.size() <= 80)) &&
+             (!('recountRequired' in data) || data.recountRequired is bool) &&
+             (!('recountVerifiedByUid' in data) || (data.recountVerifiedByUid is string && data.recountVerifiedByUid.size() <= 128)) &&
+             (!('recountVerifiedByName' in data) || (data.recountVerifiedByName is string && data.recountVerifiedByName.size() <= 60)) &&
+             (!('recountVerifiedAt' in data) || data.recountVerifiedAt == null || (data.recountVerifiedAt is timestamp && data.recountVerifiedAt <= request.time)) &&
              (!('countedByUid' in data) || (data.countedByUid is string && data.countedByUid.size() <= 128)) &&
              (!('countedByName' in data) || (data.countedByName is string && data.countedByName.size() <= 60)) &&
              (!('lastCountedAt' in data) || data.lastCountedAt == null || (data.lastCountedAt is timestamp && data.lastCountedAt <= request.time));
@@ -228,6 +248,8 @@ service cloud.firestore {
                (!('packageSummary' in data.batchBreakdown[0]) ||
                 (data.batchBreakdown[0].packageSummary is string && data.batchBreakdown[0].packageSummary.size() <= 160))
              )) &&
+             (!('varianceReason' in data) || (data.varianceReason is string && data.varianceReason.size() <= 80)) &&
+             (!('recountRequired' in data) || data.recountRequired is bool) &&
              data.countedByUid is string && data.countedByUid.size() >= 1 && data.countedByUid.size() <= 128 &&
              data.countedByName is string && data.countedByName.size() >= 1 && data.countedByName.size() <= 60 &&
              data.notes is string && data.notes.size() <= 300;
@@ -332,7 +354,7 @@ service cloud.firestore {
                        incoming().keys().hasAll(['name', 'ownerId', 'joinCode', 'memberUids', 'memberCount', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
                          'name', 'ownerId', 'joinCode', 'memberUids', 'memberCount',
-                         'memberNames', 'blockedMemberUids', 'teamAllowedModules',
+                         'memberNames', 'blockedMemberUids', 'supervisorUids', 'teamAllowedModules',
                          'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
@@ -349,10 +371,23 @@ service cloud.firestore {
                          (
                            request.auth.uid == existing().ownerId &&
                            existing().memberUids.hasAll(incoming().memberUids) &&
+                           (!('supervisorUids' in incoming()) || incoming().memberUids.hasAll(incoming().supervisorUids)) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'name', 'blindCountMode',
+                             'name', 'blindCountMode', 'varianceTolerancePct',
                              'memberUids', 'memberCount', 'memberNames',
-                             'blockedMemberUids', 'teamAllowedModules',
+                             'blockedMemberUids', 'supervisorUids', 'teamAllowedModules',
+                             'activeSessionId', 'activeSessionTitle', 'activeSessionStatus',
+                             'activeSessionScopeWarehouseId', 'activeSessionScopeWarehouseName',
+                             'activeSessionScopeCategory', 'activeSessionScopeAbcClass', 'activeSessionStartedAt', 'activeSessionLockedAt',
+                             'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           isWorkspaceMember(workspaceId) &&
+                           ('supervisorUids' in existing()) &&
+                           (request.auth.uid in existing().supervisorUids) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'blindCountMode', 'varianceTolerancePct',
                              'activeSessionId', 'activeSessionTitle', 'activeSessionStatus',
                              'activeSessionScopeWarehouseId', 'activeSessionScopeWarehouseName',
                              'activeSessionScopeCategory', 'activeSessionScopeAbcClass', 'activeSessionStartedAt', 'activeSessionLockedAt',
@@ -362,6 +397,7 @@ service cloud.firestore {
                          (
                            !(request.auth.uid in existing().memberUids) &&
                            (request.auth.uid in incoming().memberUids) &&
+                           (!('blockedMemberUids' in existing()) || !(request.auth.uid in existing().blockedMemberUids)) &&
                            incoming().memberUids.hasAll(existing().memberUids) &&
                            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
                            incoming().memberCount == existing().memberCount + 1 &&
@@ -382,7 +418,14 @@ service cloud.firestore {
                            existing().memberUids.hasAll(incoming().memberUids) &&
                            incoming().memberUids.size() == existing().memberUids.size() - 1 &&
                            incoming().memberCount == existing().memberCount - 1 &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'memberNames', 'updatedAt']) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'memberNames', 'supervisorUids', 'updatedAt']) &&
+                           (
+                             !('supervisorUids' in incoming().diff(existing()).affectedKeys()) ||
+                             (
+                               existing().get('supervisorUids', []).hasAll(incoming().get('supervisorUids', [])) &&
+                               !(request.auth.uid in incoming().get('supervisorUids', []))
+                             )
+                           ) &&
                            (
                              !('memberNames' in incoming().diff(existing()).affectedKeys()) ||
                              (
@@ -418,7 +461,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                         isWorkspaceMember(workspaceId);
+                         isWorkspaceSupervisor(workspaceId);
 
         allow update: if isSignedIn() &&
                          isValidId(workspaceId) &&
@@ -432,9 +475,9 @@ service cloud.firestore {
                            'code', 'name', 'location', 'managerName',
                            'isDefault', 'notes', 'updatedByUid', 'updatedByName', 'updatedAt'
                          ]) &&
-                         isWorkspaceMember(workspaceId);
+                         isWorkspaceSupervisor(workspaceId);
 
-        allow delete: if isSignedIn() && isValidId(workspaceId) && isValidId(warehouseId) && isWorkspaceMember(workspaceId);
+        allow delete: if isSignedIn() && isValidId(workspaceId) && isValidId(warehouseId) && isWorkspaceSupervisor(workspaceId);
       }
 
       // 2b. Workspace Inventory Items Subcollection (Synced strictly by MS Access sync.py Admin SDK; Read-Only Master on Mobile)
@@ -461,9 +504,13 @@ service cloud.firestore {
                              incoming().diff(existing()).affectedKeys().hasOnly([
                                'physicalCountQty', 'goodCountQty', 'damagedCountQty',
                                'countSessionId', 'countSessionTitle',
-                               'packageSummary', 'countNotes', 'locationCounts', 'countedByUid', 'countedByName', 'lastCountedAt',
+                               'packageSummary', 'countNotes', 'locationCounts',
+                               'varianceReason', 'recountRequired', 'recountVerifiedByUid', 'recountVerifiedByName', 'recountVerifiedAt',
+                               'countedByUid', 'countedByName', 'lastCountedAt',
                                'updatedByUid', 'updatedByName', 'updatedAt'
                              ]) &&
+                             (!('recountVerifiedByUid' in incoming().diff(existing()).affectedKeys()) || incoming().get('recountVerifiedByUid', '') == '') &&
+                             (!('recountVerifiedAt' in incoming().diff(existing()).affectedKeys()) || incoming().get('recountVerifiedAt', null) == null) &&
                              (!('inStockQty' in existing()) || incoming().inStockQty == existing().inStockQty) &&
                              isValidPhysicalCountFields(incoming())
                            ) ||
@@ -477,19 +524,39 @@ service cloud.firestore {
                              (!('warehouseId' in incoming()) || (incoming().warehouseId is string && incoming().warehouseId.size() <= 128)) &&
                              (!('warehouseName' in incoming()) || (incoming().warehouseName is string && incoming().warehouseName.size() <= 60))
                            ) ||
-                           // Action C: ABC Cycle Count Priority Classification (Supervisor/owner only; never alters inStockQty or master attributes)
+                           // Action C: ABC Priority & Reorder Level Setup (Supervisor/owner only; never alters inStockQty or master attributes)
                            (
-                             isWorkspaceOwner(workspaceId) &&
+                             isWorkspaceSupervisor(workspaceId) &&
                              incoming().diff(existing()).affectedKeys().hasOnly([
-                               'abcClass',
+                               'abcClass', 'minOrderQty',
                                'updatedByUid', 'updatedByName', 'updatedAt'
                              ]) &&
                              (!('inStockQty' in existing()) || incoming().inStockQty == existing().inStockQty) &&
-                             incoming().abcClass in ['A', 'B', 'C']
+                             (!('abcClass' in incoming().diff(existing()).affectedKeys()) || incoming().abcClass in ['A', 'B', 'C']) &&
+                             (!('minOrderQty' in incoming().diff(existing()).affectedKeys()) || isValidQty(incoming().minOrderQty))
+                           ) ||
+                           // Action D: Maker-Checker Recount Verification (Supervisor/owner or a second worker clears recountRequired)
+                           (
+                             !isWorkspaceSessionLocked(workspaceId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'recountRequired', 'recountVerifiedByUid', 'recountVerifiedByName', 'recountVerifiedAt',
+                               'updatedByUid', 'updatedByName', 'updatedAt'
+                             ]) &&
+                             (!('inStockQty' in existing()) || incoming().inStockQty == existing().inStockQty) &&
+                             incoming().recountRequired == false &&
+                             incoming().recountVerifiedByUid == request.auth.uid &&
+                             incoming().recountVerifiedByName is string && incoming().recountVerifiedByName.size() >= 1 && incoming().recountVerifiedByName.size() <= 60 &&
+                             incoming().recountVerifiedAt is timestamp && incoming().recountVerifiedAt <= request.time &&
+                             (
+                               isWorkspaceSupervisor(workspaceId) ||
+                               !('countedByUid' in existing()) ||
+                               existing().countedByUid == '' ||
+                               existing().countedByUid != request.auth.uid
+                             )
                            )
                          );
 
-        allow delete: if isSignedIn() && isValidId(workspaceId) && isValidId(itemId) && isWorkspaceMember(workspaceId);
+        allow delete: if isSignedIn() && isValidId(workspaceId) && isValidId(itemId) && isWorkspaceSupervisor(workspaceId);
       }
 
       // 2b-ii. Workspace Stock Batches / Chemical Expiry Lots Subcollection
@@ -500,6 +567,7 @@ service cloud.firestore {
         allow create: if isSignedIn() &&
                          isValidId(workspaceId) &&
                          isValidId(batchId) &&
+                         !isWorkspaceSessionLocked(workspaceId) &&
                          isValidStockBatch(incoming()) &&
                          incoming().workspaceId == workspaceId &&
                          incoming().updatedByUid == request.auth.uid &&
@@ -520,6 +588,7 @@ service cloud.firestore {
         allow update: if isSignedIn() &&
                          isValidId(workspaceId) &&
                          isValidId(batchId) &&
+                         !isWorkspaceSessionLocked(workspaceId) &&
                          isValidStockBatch(incoming()) &&
                          incoming().workspaceId == existing().workspaceId &&
                          incoming().itemId == existing().itemId &&
@@ -533,7 +602,11 @@ service cloud.firestore {
                          ]) &&
                          isWorkspaceMember(workspaceId);
 
-        allow delete: if isSignedIn() && isValidId(workspaceId) && isValidId(batchId) && isWorkspaceMember(workspaceId);
+        allow delete: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(batchId) &&
+                         !isWorkspaceSessionLocked(workspaceId) &&
+                         isWorkspaceSupervisor(workspaceId);
       }
 
       // 2c. Immutable Workspace Stock Activity Log
@@ -585,6 +658,7 @@ service cloud.firestore {
                            'sessionId', 'sessionTitle',
                            'variance', 'status', 'packageSummary',
                            'warehouseBreakdown', 'locationBreakdown', 'batchBreakdown',
+                           'varianceReason', 'recountRequired',
                            'countedByUid', 'countedByName', 'notes', 'countedAt'
                          ]) &&
                          incoming().countedAt is timestamp && incoming().countedAt <= request.time &&
@@ -601,7 +675,7 @@ service cloud.firestore {
         allow create: if isSignedIn() &&
                          isValidId(workspaceId) &&
                          isValidId(sessionId) &&
-                         isWorkspaceOwner(workspaceId) &&
+                         isWorkspaceSupervisor(workspaceId) &&
                          isValidCountSession(incoming()) &&
                          incoming().workspaceId == workspaceId &&
                          incoming().startedByUid == request.auth.uid &&
@@ -624,7 +698,7 @@ service cloud.firestore {
         allow update: if isSignedIn() &&
                          isValidId(workspaceId) &&
                          isValidId(sessionId) &&
-                         isWorkspaceOwner(workspaceId) &&
+                         isWorkspaceSupervisor(workspaceId) &&
                          isValidCountSession(incoming()) &&
                          incoming().workspaceId == existing().workspaceId &&
                          incoming().startedByUid == existing().startedByUid &&

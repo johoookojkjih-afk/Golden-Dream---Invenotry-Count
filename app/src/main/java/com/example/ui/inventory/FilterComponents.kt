@@ -48,7 +48,11 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AbcPriorityClass
 import com.example.data.model.StockBatch
 import com.example.data.model.Warehouse
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.util.QuantityAndSortUtils.isValidIsoDate
+import com.example.util.WarehouseMatchUtils
 
 @Composable
 fun CompactFilterAndStatusBar(
@@ -89,25 +93,25 @@ fun CompactFilterAndStatusBar(
 
             OutlinedButton(
                 onClick = onOpenFilterSheet,
-                shape = RoundedCornerShape(12.dp),
+                shape = ErpTokens.ButtonShape,
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 modifier = Modifier
-                    .height(44.dp)
+                    .height(ErpTokens.ButtonHeight)
                     .testTag(filterButtonTestTag),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.FilterList,
                     contentDescription = "Open filters",
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(ErpTokens.IconInline),
                 )
-                Spacer(modifier = Modifier.width(5.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "Filter",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
                 if (activeAdvancedFilterCount > 0) {
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         color = MaterialTheme.colorScheme.primary,
                         shape = CircleShape,
@@ -117,7 +121,7 @@ fun CompactFilterAndStatusBar(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimary,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -126,21 +130,21 @@ fun CompactFilterAndStatusBar(
             if (showSelectButton) {
                 OutlinedButton(
                     onClick = onToggleSelectionMode,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    shape = ErpTokens.ButtonShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp),
                     modifier = Modifier
-                        .height(44.dp)
+                        .height(ErpTokens.ButtonHeight)
                         .testTag("toggle_multi_select_button"),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Checklist,
                         contentDescription = "Select items",
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(ErpTokens.IconInline),
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = if (selectionMode) "Done" else "Select",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
@@ -148,8 +152,9 @@ fun CompactFilterAndStatusBar(
 
         if (activeFilterSummary.isNotBlank()) {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = ErpTokens.ChipShape,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -167,13 +172,13 @@ fun CompactFilterAndStatusBar(
                     )
                     TextButton(
                         onClick = onClearAllFilters,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        shape = ErpTokens.ButtonShape,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.testTag("active_filter_clear_button"),
                     ) {
                         Text(
                             text = "Clear",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelLarge,
                         )
                     }
                 }
@@ -226,6 +231,7 @@ fun InventoryFilterBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        shape = ErpTokens.BottomSheetShape,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(
@@ -361,9 +367,9 @@ fun InventoryFilterBottomSheet(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                OutlinedButton(
+                ErpSecondaryButton(
                     onClick = {
                         draftWarehouseId = null
                         draftCategory = null
@@ -374,15 +380,13 @@ fun InventoryFilterBottomSheet(
                         onClearAll()
                         onDismiss()
                     },
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
                         .testTag("filter_sheet_clear_button"),
                 ) {
-                    Text("Clear All")
+                    Text("Clear All", style = MaterialTheme.typography.labelLarge)
                 }
-                Button(
+                ErpPrimaryButton(
                     onClick = {
                         onApply(
                             draftWarehouseId,
@@ -394,13 +398,11 @@ fun InventoryFilterBottomSheet(
                         )
                         onDismiss()
                     },
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1.3f)
-                        .height(48.dp)
                         .testTag("filter_sheet_apply_button"),
                 ) {
-                    Text("Apply Filters", fontWeight = FontWeight.SemiBold)
+                    Text("Apply Filters", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -441,11 +443,15 @@ fun AssignWarehouseDialog(
     isSaving: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (Warehouse?) -> Unit,
+    currentWarehouseName: String? = null,
 ) {
-    var selectedWarehouse by remember(currentWarehouseId, warehouses) {
+    var selectedWarehouse by remember(currentWarehouseId, currentWarehouseName, warehouses) {
         mutableStateOf(
-            warehouses.firstOrNull { it.id == currentWarehouseId }
-                ?: warehouses.firstOrNull(),
+            WarehouseMatchUtils.resolveDialogWarehouseSelection(
+                currentWarehouseId = currentWarehouseId,
+                currentWarehouseName = currentWarehouseName,
+                warehouses = warehouses,
+            ),
         )
     }
     val whOptions = remember(warehouses) {
@@ -461,6 +467,8 @@ fun AssignWarehouseDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
+        shape = ErpTokens.DialogShape,
+        containerColor = MaterialTheme.colorScheme.surface,
         icon = {
             Icon(
                 imageVector = Icons.Rounded.Warehouse,
@@ -495,17 +503,17 @@ fun AssignWarehouseDialog(
             }
         },
         confirmButton = {
-            Button(
+            ErpPrimaryButton(
                 onClick = { onConfirm(selectedWarehouse) },
                 enabled = !isSaving,
                 modifier = Modifier.testTag("confirm_assign_warehouse_button"),
             ) {
-                Text(if (isSaving) "Assigning…" else "Assign Warehouse")
+                Text(if (isSaving) "Assigning…" else "Assign Warehouse", style = MaterialTheme.typography.labelLarge)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSaving) {
-                Text("Cancel")
+            TextButton(onClick = onDismiss, enabled = !isSaving, shape = ErpTokens.ButtonShape) {
+                Text("Cancel", style = MaterialTheme.typography.labelLarge)
             }
         },
     )
@@ -540,6 +548,7 @@ fun CountHistoryFilterBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        shape = ErpTokens.BottomSheetShape,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(
@@ -658,9 +667,9 @@ fun CountHistoryFilterBottomSheet(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                OutlinedButton(
+                ErpSecondaryButton(
                     onClick = {
                         draftDateFilter = CountHistoryDateFilter.ALL
                         draftCustomDate = ""
@@ -670,15 +679,13 @@ fun CountHistoryFilterBottomSheet(
                         onClearAll()
                         onDismiss()
                     },
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
                         .testTag("history_filter_sheet_clear_button"),
                 ) {
-                    Text("Clear All")
+                    Text("Clear All", style = MaterialTheme.typography.labelLarge)
                 }
-                Button(
+                ErpPrimaryButton(
                     onClick = {
                         onApply(
                             draftDateFilter,
@@ -690,13 +697,11 @@ fun CountHistoryFilterBottomSheet(
                         onDismiss()
                     },
                     enabled = customDateValid,
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1.3f)
-                        .height(48.dp)
                         .testTag("history_filter_sheet_apply_button"),
                 ) {
-                    Text("Apply Filters", fontWeight = FontWeight.SemiBold)
+                    Text("Apply Filters", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -725,6 +730,8 @@ fun BulkAbcClassDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
+        shape = ErpTokens.DialogShape,
+        containerColor = MaterialTheme.colorScheme.surface,
         icon = {
             Icon(
                 imageVector = Icons.Rounded.Checklist,
@@ -758,17 +765,17 @@ fun BulkAbcClassDialog(
             }
         },
         confirmButton = {
-            Button(
+            ErpPrimaryButton(
                 onClick = { onConfirm(selectedClass) },
                 enabled = !isSaving,
                 modifier = Modifier.testTag("confirm_assign_abc_button"),
             ) {
-                Text(if (isSaving) "Saving…" else "Save Priority")
+                Text(if (isSaving) "Saving…" else "Save Priority", style = MaterialTheme.typography.labelLarge)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSaving) {
-                Text("Cancel")
+            TextButton(onClick = onDismiss, enabled = !isSaving, shape = ErpTokens.ButtonShape) {
+                Text("Cancel", style = MaterialTheme.typography.labelLarge)
             }
         },
     )

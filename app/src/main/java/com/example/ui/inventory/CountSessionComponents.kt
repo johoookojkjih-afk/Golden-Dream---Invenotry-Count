@@ -17,12 +17,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AssignmentTurnedIn
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,11 +54,17 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AbcPriorityClass
 import com.example.data.model.CountSession
 import com.example.data.model.CountSessionStatus
+import com.example.data.model.InventoryItem
 import com.example.data.model.Warehouse
 import com.example.ui.theme.DisplayDensity
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpDangerButton
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalDisplayDensity
 import com.example.ui.theme.LocalErpSemanticColors
 import com.example.ui.theme.tabularMono
+import com.example.util.AuditReadinessReport
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -70,17 +79,24 @@ fun CountSessionBanner(
     totalSkus: Int,
     blindCountMode: Boolean,
     isWorkspaceOwner: Boolean,
+    isSupervisorOrOwner: Boolean = isWorkspaceOwner,
     isMutating: Boolean,
     countSessions: List<CountSession> = emptyList(),
+    auditReport: AuditReadinessReport? = null,
     testTagPrefix: String = "count_session",
+    onBulkConfirmZero: (List<InventoryItem>, () -> Unit) -> Unit = { _, done -> done() },
+    onShowPendingOnly: () -> Unit = {},
+    onInspectOrFixItem: (String) -> Unit = {},
     onOpenNewSessionDialog: () -> Unit,
     onToggleSessionLock: (locked: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val canSupervise = isSupervisorOrOwner || isWorkspaceOwner
     val isCompact = LocalDisplayDensity.current == DisplayDensity.COMPACT
     val semantic = LocalErpSemanticColors.current
     val haptics = LocalHapticFeedback.current
     var showLockConfirm by remember { mutableStateOf(false) }
+    var showAuditReadinessDialog by remember { mutableStateOf(false) }
     var showSessionLogDialog by remember { mutableStateOf(false) }
 
     val statusBg = if (isSessionLocked) semantic.overageBg else semantic.matchBg
@@ -91,17 +107,15 @@ fun CountSessionBanner(
         MaterialTheme.colorScheme.outline
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, borderColor),
+    ErpCard(
+        borderColor = borderColor,
         modifier = modifier
             .fillMaxWidth()
             .testTag("${testTagPrefix}_banner"),
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -227,7 +241,7 @@ fun CountSessionBanner(
                 }
             }
 
-            if (isWorkspaceOwner || countSessions.isNotEmpty()) {
+            if (canSupervise || countSessions.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -235,37 +249,38 @@ fun CountSessionBanner(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (isWorkspaceOwner) {
+                    if (canSupervise) {
                         OutlinedButton(
                             onClick = onOpenNewSessionDialog,
                             enabled = !isMutating,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            shape = ErpTokens.ButtonShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier.testTag("${testTagPrefix}_new_session_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(ErpTokens.IconInline),
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("New Count Session", maxLines = 1)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("New Count Session", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                         }
                         FilledTonalButton(
                             onClick = { showLockConfirm = true },
                             enabled = !isMutating,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            shape = ErpTokens.ButtonShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier.testTag("${testTagPrefix}_lock_toggle_button"),
                         ) {
                             Icon(
                                 imageVector = if (isSessionLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(ErpTokens.IconInline),
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (isSessionLocked) "Unlock Session" else "Lock / Finalize",
+                                style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                             )
                         }
@@ -273,16 +288,17 @@ fun CountSessionBanner(
                     if (countSessions.isNotEmpty()) {
                         TextButton(
                             onClick = { showSessionLogDialog = true },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            shape = ErpTokens.ButtonShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier.testTag("${testTagPrefix}_history_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.History,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(ErpTokens.IconInline),
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Sessions (${countSessions.size})", maxLines = 1)
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Sessions (${countSessions.size})", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                         }
                     }
                 }
@@ -293,44 +309,136 @@ fun CountSessionBanner(
     if (showLockConfirm) {
         AlertDialog(
             onDismissRequest = { if (!isMutating) showLockConfirm = false },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = {
                 Text(if (isSessionLocked) "Unlock count session?" else "Lock & finalize count session?")
             },
             text = {
-                Text(
-                    if (isSessionLocked) {
-                        "Reopens \"${sessionTitle.ifBlank { "Continuous Stocktake" }}\" so warehouse staff can enter or update physical counts."
-                    } else {
-                        "Freezes \"${sessionTitle.ifBlank { "Continuous Stocktake" }}\". Workers can still inspect items and export CSVs, but cannot overwrite finalized physical counts."
-                    },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (isSessionLocked) {
+                            "Reopens \"${sessionTitle.ifBlank { "Continuous Stocktake" }}\" so warehouse staff can enter or update physical counts."
+                        } else {
+                            "Freezes \"${sessionTitle.ifBlank { "Continuous Stocktake" }}\". Workers can still inspect items and export CSVs, but cannot overwrite finalized physical counts."
+                        },
+                    )
+                    if (!isSessionLocked && auditReport != null) {
+                        val ready = auditReport.isReadyToLock
+                        Surface(
+                            color = if (ready) semantic.matchBg else MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (ready) semantic.matchFg.copy(alpha = 0.35f) else semantic.overageFg.copy(alpha = 0.4f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (ready) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = if (ready) semantic.matchFg else semantic.overageFg,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = if (ready) {
+                                            "Audit Readiness: All Clear"
+                                        } else {
+                                            "${auditReport.pendingSkus.size} Pending · ${auditReport.incompleteWarnings.size} Missing Batch/Loc"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (ready) semantic.matchFg else semantic.overageFg,
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        showLockConfirm = false
+                                        showAuditReadinessDialog = true
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("${testTagPrefix}_lock_audit_check_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.FactCheck,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Audit Check")
+                                }
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        showLockConfirm = false
-                        onToggleSessionLock(!isSessionLocked)
-                    },
-                    enabled = !isMutating,
-                    colors = if (isSessionLocked) {
-                        ButtonDefaults.buttonColors()
-                    } else {
-                        ButtonDefaults.buttonColors(containerColor = semantic.overageFg)
-                    },
-                    modifier = Modifier.testTag("${testTagPrefix}_confirm_lock_button"),
-                ) {
-                    Text(if (isSessionLocked) "Unlock" else "Lock Session")
+                if (isSessionLocked) {
+                    ErpPrimaryButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showLockConfirm = false
+                            onToggleSessionLock(false)
+                        },
+                        enabled = !isMutating,
+                        modifier = Modifier.testTag("${testTagPrefix}_confirm_lock_button"),
+                    ) {
+                        Text("Unlock", style = MaterialTheme.typography.labelLarge)
+                    }
+                } else {
+                    ErpDangerButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showLockConfirm = false
+                            onToggleSessionLock(true)
+                        },
+                        enabled = !isMutating,
+                        modifier = Modifier.testTag("${testTagPrefix}_confirm_lock_button"),
+                    ) {
+                        Text("Lock Session", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { showLockConfirm = false },
                     enabled = !isMutating,
+                    shape = ErpTokens.ButtonShape,
                 ) {
-                    Text("Cancel")
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge)
                 }
             },
+        )
+    }
+
+    if (showAuditReadinessDialog && auditReport != null) {
+        AuditReadinessDialog(
+            report = auditReport,
+            sessionTitle = sessionTitle,
+            isSessionLocked = isSessionLocked,
+            showLockAction = canSupervise && !isSessionLocked,
+            canBulkConfirmZero = canSupervise && !isSessionLocked,
+            blindCountMode = blindCountMode,
+            isMutating = isMutating,
+            onBulkConfirmZero = onBulkConfirmZero,
+            onShowPendingOnly = onShowPendingOnly,
+            onInspectOrFixItem = onInspectOrFixItem,
+            onConfirmLock = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onToggleSessionLock(true)
+            },
+            onDismiss = { showAuditReadinessDialog = false },
         )
     }
 
@@ -338,6 +446,8 @@ fun CountSessionBanner(
         val formatter = remember { SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault()) }
         AlertDialog(
             onDismissRequest = { showSessionLogDialog = false },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Stocktake Sessions (${countSessions.size})") },
             text = {
                 Column(
@@ -437,6 +547,8 @@ fun NewCountSessionDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
+        shape = ErpTokens.DialogShape,
+        containerColor = MaterialTheme.colorScheme.surface,
         title = { Text("Start New Count Session") },
         text = {
             Column(
@@ -453,7 +565,7 @@ fun NewCountSessionDialog(
                         selectedAbcClass = AbcPriorityClass.A
                         titleText = "Class A Weekly Audit ($shortDayLabel)"
                     },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ErpTokens.ButtonShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("preset_class_a_weekly_button"),
@@ -567,7 +679,7 @@ fun NewCountSessionDialog(
             }
         },
         confirmButton = {
-            Button(
+            ErpPrimaryButton(
                 onClick = {
                     onStartSession(
                         titleText.trim(),
@@ -579,15 +691,16 @@ fun NewCountSessionDialog(
                 enabled = !isSaving && isTitleValid,
                 modifier = Modifier.testTag("confirm_start_session_button"),
             ) {
-                Text(if (isSaving) "Starting…" else "Start Session")
+                Text(if (isSaving) "Starting…" else "Start Session", style = MaterialTheme.typography.labelLarge)
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
                 enabled = !isSaving,
+                shape = ErpTokens.ButtonShape,
             ) {
-                Text("Cancel")
+                Text("Cancel", style = MaterialTheme.typography.labelLarge)
             }
         },
     )

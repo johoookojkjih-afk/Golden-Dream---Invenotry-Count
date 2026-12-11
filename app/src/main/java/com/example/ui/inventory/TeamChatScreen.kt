@@ -1,5 +1,6 @@
 package com.example.ui.inventory
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalOffer
@@ -58,10 +60,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -80,11 +84,25 @@ import com.example.data.model.InventoryItem
 import com.example.data.model.MessageTagPriority
 import com.example.data.model.TaggedItemRef
 import com.example.data.model.TeamMessage
+import com.example.ui.scans.PrivateScansTabContent
+import com.example.ui.scans.ScanSourcePickerSheet
+import com.example.ui.scans.rememberPrivateScanHost
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpDangerButton
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.erpSoftCardShadow
+import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.ui.theme.tabularMono
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import java.text.SimpleDateFormat
 import java.util.Locale
+
+private enum class TeamChatSubTab {
+    MESSAGES,
+    SCANNED_DOCS,
+}
 
 @Composable
 fun TeamChatScreen(
@@ -101,15 +119,33 @@ fun TeamChatScreen(
         onComplete: () -> Unit,
     ) -> Unit = { _, done -> done() },
     onTaggedItemClick: (String) -> Unit,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val timeFormatter = remember { SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()) }
     val haptics = LocalHapticFeedback.current
+    var activeSubTab by rememberSaveable { mutableStateOf(TeamChatSubTab.MESSAGES) }
+    var showScanSourceSheet by remember { mutableStateOf(false) }
     var draftText by remember { mutableStateOf("") }
     var selectedPriority by remember { mutableStateOf(MessageTagPriority.NOTE) }
     val selectedTaggedItems = remember { mutableStateListOf<InventoryItem>() }
     var showTagPicker by remember { mutableStateOf(false) }
     var deletingMessage by remember { mutableStateOf<TeamMessage?>(null) }
+
+    val inventoryItems = (uiState as? UiState.Success)?.data?.items.orEmpty()
+    val (scanController, scanUiState) = rememberPrivateScanHost(
+        inventoryItems = inventoryItems,
+        onShowMessage = onShowMessage,
+        onScanSaved = {
+            activeSubTab = TeamChatSubTab.SCANNED_DOCS
+        },
+    )
+
+    if (activeSubTab == TeamChatSubTab.SCANNED_DOCS) {
+        BackHandler {
+            activeSubTab = TeamChatSubTab.MESSAGES
+        }
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -139,16 +175,44 @@ fun TeamChatScreen(
 
             is UiState.Success -> {
                 val model = uiState.data
+                val layout = rememberErpLayoutMetrics()
+                val semantic = LocalErpSemanticColors.current
                 val listState = rememberLazyListState()
                 val scope = rememberCoroutineScope()
                 val showJumpToLatest by remember {
                     derivedStateOf { listState.canScrollForward }
                 }
-
-                LaunchedEffect(model.messages.size) {
-                    if (model.messages.isNotEmpty()) {
-                        listState.animateScrollToItem(model.messages.size - 1)
+                val isNearBottom by remember {
+                    derivedStateOf {
+                        val layoutInfo = listState.layoutInfo
+                        val total = layoutInfo.totalItemsCount
+                        if (total == 0) {
+                            true
+                        } else {
+                            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            lastVisibleIndex >= (total - 2).coerceAtLeast(0)
+                        }
                     }
+                }
+                var previousMessageCount by remember { mutableIntStateOf(0) }
+                var pendingScrollAfterSend by remember { mutableStateOf(false) }
+
+                LaunchedEffect(model.messages.size, pendingScrollAfterSend) {
+                    val count = model.messages.size
+                    if (count > 0) {
+                        val shouldScroll = previousMessageCount == 0 ||
+                            pendingScrollAfterSend ||
+                            (count > previousMessageCount && isNearBottom)
+                        if (shouldScroll) {
+                            if (previousMessageCount == 0) {
+                                listState.scrollToItem(count - 1)
+                            } else {
+                                listState.animateScrollToItem(count - 1)
+                            }
+                            pendingScrollAfterSend = false
+                        }
+                    }
+                    previousMessageCount = count
                 }
 
                 val activeMentionQuery = remember(draftText) { extractActiveMentionQuery(draftText) }
@@ -177,61 +241,94 @@ fun TeamChatScreen(
                         .fillMaxSize()
                         .imePadding(),
                 ) {
-                    // Header info strip
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    // Header info strip + Messages / Scanned Docs switcher
+                    ErpCard(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .padding(horizontal = layout.screenHorizontalPad, vertical = layout.elementGap),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Forum,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Column {
-                                    Text(
-                                        text = "TEAM CHAT & SKU TAGGING",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        imageVector = if (activeSubTab == TeamChatSubTab.MESSAGES) {
+                                            Icons.Rounded.Forum
+                                        } else {
+                                            Icons.Rounded.DocumentScanner
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
                                     )
-                                    Text(
-                                        text = "Type @SKU to quick-tag or tap Tag Item · Tap any SKU chip to inspect",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Column {
+                                        Text(
+                                            text = if (activeSubTab == TeamChatSubTab.MESSAGES) {
+                                                "TEAM CHAT & SKU TAGGING"
+                                            } else {
+                                                "CHAT SCANNED DOCS (APP-PRIVATE)"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = if (activeSubTab == TeamChatSubTab.MESSAGES) {
+                                                "Type @SKU to tag items or scan private docs"
+                                            } else {
+                                                "Crop, enhance & link checklist items privately on device"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(8.dp),
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = "${model.messages.size}",
-                                    style = MaterialTheme.typography.labelMedium.tabularMono(),
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                TeamChatTabButton(
+                                    label = "Messages (${model.messages.size})",
+                                    icon = Icons.Rounded.Forum,
+                                    selected = activeSubTab == TeamChatSubTab.MESSAGES,
+                                    onClick = { activeSubTab = TeamChatSubTab.MESSAGES },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("chat_tab_messages"),
+                                )
+                                TeamChatTabButton(
+                                    label = "Scanned Docs (${scanUiState.totalCount})",
+                                    icon = Icons.Rounded.DocumentScanner,
+                                    selected = activeSubTab == TeamChatSubTab.SCANNED_DOCS,
+                                    onClick = { activeSubTab = TeamChatSubTab.SCANNED_DOCS },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("chat_tab_scans"),
                                 )
                             }
                         }
                     }
+
+                    if (activeSubTab == TeamChatSubTab.SCANNED_DOCS) {
+                        PrivateScansTabContent(
+                            controller = scanController,
+                            uiState = scanUiState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        )
+                    } else {
 
                     // Messages feed
                     if (model.messages.isEmpty()) {
@@ -239,7 +336,7 @@ fun TeamChatScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                .padding(horizontal = layout.screenHorizontalPad, vertical = layout.elementGap),
                             contentAlignment = Alignment.Center,
                         ) {
                             Column(
@@ -292,8 +389,11 @@ fun TeamChatScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .testTag("team_chat_message_list"),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(
+                                    horizontal = layout.screenHorizontalPad,
+                                    vertical = layout.elementGap,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(layout.elementGap),
                             ) {
                                 items(
                                     items = model.messages,
@@ -354,13 +454,18 @@ fun TeamChatScreen(
 
                     // Live @mention autocomplete bar above composer
                     if (mentionSuggestions.isNotEmpty()) {
+                        val mentionShape = RoundedCornerShape(
+                            topStart = ErpTokens.CardRadius,
+                            topEnd = ErpTokens.CardRadius,
+                        )
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                            shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                            shape = mentionShape,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp)
+                                .padding(horizontal = layout.screenHorizontalPad)
+                                .erpSoftCardShadow(shape = mentionShape)
                                 .testTag("chat_mention_suggestions"),
                         ) {
                             Column(
@@ -429,14 +534,23 @@ fun TeamChatScreen(
                     }
 
                     // Bottom Composer
+                    val composerShape = RoundedCornerShape(
+                        topStart = ErpTokens.BottomSheetTopRadius,
+                        topEnd = ErpTokens.BottomSheetTopRadius,
+                    )
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = composerShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .erpSoftCardShadow(shape = composerShape, elevation = 4.dp),
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(
+                                horizontal = layout.screenHorizontalPad,
+                                vertical = 12.dp,
+                            ),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             // Priority dropdown selector
@@ -493,18 +607,33 @@ fun TeamChatScreen(
                                 }
                             }
 
-                            // Tag Item button + Input + Send button
+                            // Scan Doc + Tag Item + Input + Send button
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 FilledTonalButton(
-                                    onClick = { showTagPicker = true },
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    onClick = { showScanSourceSheet = true },
+                                    shape = ErpTokens.ButtonShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     modifier = Modifier
-                                        .height(44.dp)
+                                        .heightIn(min = ErpTokens.ButtonHeight)
+                                        .testTag("chat_open_scanner_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DocumentScanner,
+                                        contentDescription = "Scan or upload document",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+
+                                FilledTonalButton(
+                                    onClick = { showTagPicker = true },
+                                    shape = ErpTokens.ButtonShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = ErpTokens.ButtonHeight)
                                         .testTag("open_tag_item_picker_button"),
                                 ) {
                                     Icon(
@@ -526,10 +655,10 @@ fun TeamChatScreen(
                                     onValueChange = { if (it.length <= 1000) draftText = it },
                                     placeholder = { Text("Write team note or @SKU…") },
                                     maxLines = 3,
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = ErpTokens.ButtonShape,
                                     colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
@@ -545,14 +674,16 @@ fun TeamChatScreen(
                                         val tagsSnapshot = selectedTaggedItems.toList()
                                         val prioritySnapshot = selectedPriority
                                         onSendMessage(msgText, prioritySnapshot, tagsSnapshot) {
+                                            pendingScrollAfterSend = true
                                             draftText = ""
                                             selectedTaggedItems.clear()
                                             selectedPriority = MessageTagPriority.NOTE
                                         }
                                     },
                                     enabled = canSend,
+                                    shape = ErpTokens.ButtonShape,
                                     modifier = Modifier
-                                        .size(50.dp)
+                                        .size(48.dp)
                                         .testTag("send_chat_message_button"),
                                 ) {
                                     Icon(
@@ -563,12 +694,24 @@ fun TeamChatScreen(
                             }
                         }
                     }
+                    }
+                }
+
+                if (showScanSourceSheet) {
+                    ScanSourcePickerSheet(
+                        savedScanCount = scanUiState.totalCount,
+                        onTakePhoto = scanController.launchCamera,
+                        onUploadImage = scanController.launchGallery,
+                        onViewSavedScans = { activeSubTab = TeamChatSubTab.SCANNED_DOCS },
+                        onDismiss = { showScanSourceSheet = false },
+                    )
                 }
 
                 if (showTagPicker) {
                     TagItemPickerSheet(
                         items = model.items,
                         alreadySelectedIds = selectedTaggedItems.map { it.id }.toSet(),
+                        blindCountMode = model.blindCountMode,
                         onDismiss = { showTagPicker = false },
                         onApply = { chosen ->
                             selectedTaggedItems.clear()
@@ -581,6 +724,8 @@ fun TeamChatScreen(
                 deletingMessage?.let { targetMsg ->
                     AlertDialog(
                         onDismissRequest = { if (!isMutating) deletingMessage = null },
+                        shape = ErpTokens.DialogShape,
+                        containerColor = MaterialTheme.colorScheme.surface,
                         title = { Text("Delete this message?") },
                         text = {
                             val preview = targetMsg.text.trim().ifBlank {
@@ -589,7 +734,7 @@ fun TeamChatScreen(
                             Text("Remove \"$preview\" from team chat for all members?")
                         },
                         confirmButton = {
-                            Button(
+                            ErpDangerButton(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onDeleteMessage(targetMsg) {
@@ -597,7 +742,6 @@ fun TeamChatScreen(
                                     }
                                 },
                                 enabled = !isMutating,
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                                 modifier = Modifier.testTag("confirm_delete_chat_message_button"),
                             ) {
                                 Text("Delete")
@@ -607,6 +751,7 @@ fun TeamChatScreen(
                             TextButton(
                                 onClick = { deletingMessage = null },
                                 enabled = !isMutating,
+                                shape = ErpTokens.ButtonShape,
                             ) {
                                 Text("Cancel")
                             }
@@ -620,6 +765,64 @@ fun TeamChatScreen(
 }
 
 @Composable
+private fun TeamChatTabButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        },
+        shape = ErpTokens.ButtonShape,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outline
+            },
+        ),
+        modifier = modifier.heightIn(min = ErpTokens.ButtonHeight),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun TeamMessageBubble(
     message: TeamMessage,
     isMine: Boolean,
@@ -627,9 +830,10 @@ private fun TeamMessageBubble(
     onTaggedItemClick: (String) -> Unit,
     onRequestDelete: (() -> Unit)? = null,
 ) {
+    val semantic = LocalErpSemanticColors.current
     val (tagBg, tagFg) = priorityTagColors(message.tagEnum)
     val bubbleBg = if (isMine) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        semantic.primaryLight
     } else {
         MaterialTheme.colorScheme.surface
     }
@@ -648,15 +852,16 @@ private fun TeamMessageBubble(
     ) {
         Surface(
             color = bubbleBg,
-            shape = RoundedCornerShape(12.dp),
+            shape = ErpTokens.CardShape,
             border = BorderStroke(1.dp, bubbleBorder),
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxWidth(0.92f)
+                .erpSoftCardShadow(shape = ErpTokens.CardShape)
                 .testTag("chat_message_${message.id}"),
         ) {
             Column(
-                modifier = Modifier.padding(10.dp),
+                modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
@@ -733,14 +938,14 @@ private fun TeamMessageBubble(
                         IconButton(
                             onClick = onRequestDelete,
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(48.dp)
                                 .testTag("delete_chat_message_${message.id}"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
                                 contentDescription = "Delete message",
                                 tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
@@ -755,11 +960,12 @@ private fun TaggedItemChipCard(
     tagged: TaggedItemRef,
     onClick: () -> Unit,
 ) {
+    val semantic = LocalErpSemanticColors.current
     Surface(
         onClick = onClick,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+        color = semantic.primaryLight,
+        shape = ErpTokens.ButtonShape,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("tagged_item_chip_${tagged.sku}"),
@@ -822,6 +1028,7 @@ private fun TaggedItemChipCard(
 private fun TagItemPickerSheet(
     items: List<InventoryItem>,
     alreadySelectedIds: Set<String>,
+    blindCountMode: Boolean = false,
     onDismiss: () -> Unit,
     onApply: (List<InventoryItem>) -> Unit,
 ) {
@@ -849,6 +1056,7 @@ private fun TagItemPickerSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        shape = ErpTokens.BottomSheetShape,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(
@@ -895,7 +1103,7 @@ private fun TagItemPickerSheet(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = ErpTokens.ButtonShape,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("tag_item_picker_search"),
@@ -978,7 +1186,11 @@ private fun TagItemPickerSheet(
                                         )
                                     }
                                     Text(
-                                        text = "Closing: ${formatDisplayQty(item.inStockQty)} ${item.uom}",
+                                        text = if (blindCountMode && !item.isCounted) {
+                                            "Closing: Blind"
+                                        } else {
+                                            "Closing: ${formatDisplayQty(item.inStockQty)} ${item.uom}"
+                                        },
                                         style = MaterialTheme.typography.labelSmall.tabularMono(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -998,15 +1210,13 @@ private fun TagItemPickerSheet(
 
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
 
-            Button(
+            ErpPrimaryButton(
                 onClick = {
                     val chosen = items.filter { it.id in draftSelectedIds }
                     onApply(chosen)
                 },
-                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
                     .testTag("tag_item_picker_done_button"),
             ) {
                 Text("Attach ${draftSelectedIds.size} Tagged Item(s)")

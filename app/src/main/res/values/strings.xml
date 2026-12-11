@@ -19,4 +19,12 @@
     <string name="empty_inventory_title">Waiting for Access Sync</string>
     <string name="empty_inventory_subtitle">Inventory Master SKUs sync automatically from desktop MS Access (sync.py) or join a teammate\'s workspace.</string>
     <string name="error_generic">Something went wrong. Please try again.</string>
+    <string name="nav_private_scans">Private Scans</string>
+    <string name="stored_privately_badge">Stored Privately in App</string>
+    <string name="take_photo_action">Take Photo</string>
+    <string name="upload_image_action">Upload Image</string>
+    <string name="attached_items_title">Attached Items</string>
+    <string name="extracted_text_title">Extracted Details (Text)</string>
+    <string name="extract_text_action">Extract Text</string>
+    <string name="copy_text_action">Copy Text</string>
 </resources>

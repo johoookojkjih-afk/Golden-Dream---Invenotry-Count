@@ -1,0 +1,278 @@
+package com.example.data.local
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.room.withTransaction
+import com.example.util.DocumentScanImageProcessor
+import com.example.util.NormalizedCropRect
+import com.example.util.ScanFilterMode
+import com.example.util.ScanTextExtractor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+data class SavedScanOutcome(
+    val documentId: String,
+    val extractedText: String,
+)
+
+class PrivateScanRepository(
+    private val context: Context,
+    private val database: PrivateScanDatabase = PrivateScanDatabase.getInstance(context),
+    private val dao: PrivateScanDao = database.privateScanDao(),
+    private val fileStorage: PrivateScanFileStorage = PrivateScanFileStorage(context),
+) {
+    fun observeAllScans(): Flow<List<ScannedDocumentWithItems>> =
+        dao.observeAllDocumentsWithItems()
+
+    fun observeScanById(documentId: String): Flow<ScannedDocumentWithItems?> =
+        dao.observeDocumentWithItems(documentId)
+
+    fun createTempCameraCaptureUri(): Uri = fileStorage.createTempCameraCaptureUri()
+
+    fun cleanupTempCapture(uri: Uri?) {
+        fileStorage.cleanupTempCapture(uri)
+    }
+
+    fun resolvePrivateImageFile(imageFileName: String): File =
+        fileStorage.resolvePrivateImageFile(imageFileName)
+
+    suspend fun saveEditedScan(
+        title: String,
+        sourceBitmap: Bitmap,
+        quarterTurns: Int,
+        cropRect: NormalizedCropRect,
+        filterMode: ScanFilterMode,
+        initialAttachedItems: List<DraftAttachedScanItem> = emptyList(),
+    ): SavedScanOutcome = withContext(Dispatchers.IO) {
+        val processed = DocumentScanImageProcessor.processScanForSave(
+            source = sourceBitmap,
+            quarterTurns = quarterTurns,
+            cropRect = cropRect,
+            filterMode = filterMode,
+            maxOutputDimPx = 1800,
+        )
+        var extractedText = ""
+        val imageFileName = try {
+            extractedText = runCatching {
+                ScanTextExtractor.extractTextFromBitmap(processed)
+            }.getOrDefault("")
+            fileStorage.savePrivateScanBitmap(processed)
+        } finally {
+            if (processed !== sourceBitmap && !processed.isRecycled) {
+                processed.recycle()
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
+        val cleanTitle = title.trim().ifBlank { "Private Scan" }
+        val documentEntity = ScannedDocumentEntity(
+            id = id,
+            title = cleanTitle,
+            imageFileName = imageFileName,
+            filterMode = filterMode.code,
+            extractedText = extractedText,
+            createdAt = now,
+            updatedAt = now,
+        )
+        val validItems = initialAttachedItems.mapIndexedNotNull { index, draft ->
+            val cleanName = draft.itemName.trim()
+            if (cleanName.isEmpty()) {
+                null
+            } else {
+                AttachedScanItemEntity(
+                    id = UUID.randomUUID().toString(),
+                    documentId = id,
+                    itemName = cleanName,
+                    quantityValue = draft.quantityValue.trim(),
+                    unitOfMeasure = draft.unitOfMeasure.trim(),
+                    notes = draft.notes.trim(),
+                    isChecked = draft.isChecked,
+                    createdAt = now + index,
+                    updatedAt = now + index,
+                )
+            }
+        }
+        try {
+            database.withTransaction {
+                dao.upsertDocument(documentEntity)
+                if (validItems.isNotEmpty()) {
+                    dao.upsertAttachedItems(validItems)
+                }
+            }
+        } catch (t: Throwable) {
+            withContext(NonCancellable) {
+                fileStorage.deletePrivateImage(imageFileName)
+            }
+            throw t
+        }
+        SavedScanOutcome(
+            documentId = id,
+            extractedText = extractedText,
+        )
+    }
+
+    suspend fun updateExtractedText(documentId: String, extractedText: String) {
+        val normalized = ScanTextExtractor.normalizeExtractedText(extractedText)
+        withContext(Dispatchers.IO) {
+            dao.updateExtractedText(
+                documentId = documentId,
+                extractedText = normalized,
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    suspend fun rescanTextFromSavedImage(documentId: String): String = withContext(Dispatchers.IO) {
+        val fileName = dao.getImageFileName(documentId)
+            ?: error("Private scan record not found")
+        val imageFile = fileStorage.resolvePrivateImageFile(fileName)
+        if (!imageFile.exists()) {
+            error("Private image file unavailable")
+        }
+        val bitmap = DocumentScanImageProcessor.decodeFileBitmap(
+            filePath = imageFile.absolutePath,
+            maxDimensionPx = 1800,
+        ) ?: error("Unable to read saved image")
+        val extracted = try {
+            ScanTextExtractor.extractTextFromBitmap(bitmap)
+        } finally {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        }
+        dao.updateExtractedText(
+            documentId = documentId,
+            extractedText = extracted,
+            updatedAt = System.currentTimeMillis(),
+        )
+        extracted
+    }
+
+    suspend fun renameScan(documentId: String, newTitle: String) {
+        val clean = newTitle.trim()
+        require(clean.isNotEmpty()) { "Scan title cannot be empty" }
+        withContext(Dispatchers.IO) {
+            dao.updateDocumentTitle(
+                documentId = documentId,
+                title = clean,
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    suspend fun deleteScan(documentId: String) {
+        withContext(Dispatchers.IO) {
+            val fileName = database.withTransaction {
+                val imageName = dao.getImageFileName(documentId)
+                dao.deleteDocumentById(documentId)
+                imageName
+            }
+            fileStorage.deletePrivateImage(fileName)
+        }
+    }
+
+    suspend fun saveAttachedItem(
+        documentId: String,
+        existingItemId: String?,
+        itemName: String,
+        quantityValue: String,
+        unitOfMeasure: String,
+        notes: String,
+        isChecked: Boolean,
+        existingCreatedAt: Long? = null,
+    ) {
+        val cleanName = itemName.trim()
+        require(cleanName.isNotEmpty()) { "Item name is required" }
+        val now = System.currentTimeMillis()
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                dao.upsertAttachedItem(
+                    AttachedScanItemEntity(
+                        id = existingItemId ?: UUID.randomUUID().toString(),
+                        documentId = documentId,
+                        itemName = cleanName,
+                        quantityValue = quantityValue.trim(),
+                        unitOfMeasure = unitOfMeasure.trim(),
+                        notes = notes.trim(),
+                        isChecked = isChecked,
+                        createdAt = existingCreatedAt ?: now,
+                        updatedAt = now,
+                    ),
+                )
+                dao.touchDocumentUpdatedAt(documentId = documentId, updatedAt = now)
+            }
+        }
+    }
+
+    suspend fun saveAttachedItemsBatch(
+        documentId: String,
+        drafts: List<DraftAttachedScanItem>,
+    ): Int {
+        val now = System.currentTimeMillis()
+        val entities = drafts.mapIndexedNotNull { index, draft ->
+            val cleanName = draft.itemName.trim()
+            if (cleanName.isEmpty()) {
+                null
+            } else {
+                AttachedScanItemEntity(
+                    id = UUID.randomUUID().toString(),
+                    documentId = documentId,
+                    itemName = cleanName,
+                    quantityValue = draft.quantityValue.trim(),
+                    unitOfMeasure = draft.unitOfMeasure.trim(),
+                    notes = draft.notes.trim(),
+                    isChecked = draft.isChecked,
+                    createdAt = now + index,
+                    updatedAt = now + index,
+                )
+            }
+        }
+        if (entities.isEmpty()) return 0
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                dao.upsertAttachedItems(entities)
+                dao.touchDocumentUpdatedAt(documentId = documentId, updatedAt = now)
+            }
+        }
+        return entities.size
+    }
+
+    suspend fun toggleAttachedItemChecked(
+        documentId: String,
+        itemId: String,
+        isChecked: Boolean,
+    ) {
+        val now = System.currentTimeMillis()
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                dao.updateAttachedItemChecked(
+                    itemId = itemId,
+                    isChecked = isChecked,
+                    updatedAt = now,
+                )
+                dao.touchDocumentUpdatedAt(documentId = documentId, updatedAt = now)
+            }
+        }
+    }
+
+    suspend fun deleteAttachedItem(
+        documentId: String,
+        itemId: String,
+    ) {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                dao.deleteAttachedItemById(itemId)
+                dao.touchDocumentUpdatedAt(
+                    documentId = documentId,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            }
+        }
+    }
+}

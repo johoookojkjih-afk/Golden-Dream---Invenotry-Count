@@ -134,7 +134,9 @@ class ErpDataTableMetricsTest {
         assertEquals(0.dp, customMetrics.receivedWidth)
         assertEquals(0.dp, customMetrics.statusWidth)
         assertTrue(customMetrics.batchNoWidth >= 90.dp)
-        assertEquals(340.dp, customMetrics.totalTableWidth)
+        assertTrue(customMetrics.actionsWidth >= 96.dp)
+        assertEquals(48.dp, customMetrics.rowHeight)
+        assertTrue(customMetrics.totalTableWidth >= 340.dp)
         assertBatchColumnWidthsSumMatchesTotal(customMetrics)
     }
 

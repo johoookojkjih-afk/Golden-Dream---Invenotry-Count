@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,16 +41,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ActivityAction
 import com.example.data.model.StockActivity
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpTokens
 import com.example.ui.theme.LocalErpSemanticColors
+import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.ui.theme.tabularMono
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
-import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
 import java.util.Locale
 
+private val activityEventTimeFormat: ThreadLocal<SimpleDateFormat> =
+    ThreadLocal.withInitial { SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()) }
+
 @Composable
 fun ActivityFeedScreen(
-    uiState: UiState<List<StockActivity>>,
+    uiState: UiState<ActivityFeedUiModel>,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
+    onLoadMore: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -79,36 +88,77 @@ fun ActivityFeedScreen(
             }
 
             is UiState.Success -> {
-                val events = uiState.data
-                if (events.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .widthIn(max = 840.dp)
-                            .fillMaxSize()
-                            .padding(8.dp),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        ErpEmptyState(
-                            icon = Icons.Rounded.History,
-                            title = "No team activity yet",
-                            subtitle = "Warehouse updates, physical count changes, and teammate joins will stream here in real time.",
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .widthIn(max = 840.dp)
-                            .fillMaxSize(),
-                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(
-                            items = events,
-                            key = { it.id },
-                            contentType = { "activity_row" },
-                        ) { event ->
-                            ActivityEventRow(event = event)
+                val model = uiState.data
+                val events = model.events
+                val listState = rememberLazyListState()
+                val layout = rememberErpLayoutMetrics()
+                AutoPaginationScrollTrigger(
+                    listState = listState,
+                    hasMoreItems = model.hasMoreItems,
+                    isLoadingMore = model.isLoadingMore,
+                    itemCount = events.size,
+                    onLoadMore = onLoadMore,
+                )
+                ErpPullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = onRefresh,
+                ) {
+                    if (events.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .widthIn(max = 840.dp)
+                                .align(Alignment.TopCenter)
+                                .fillMaxSize()
+                                .padding(
+                                    horizontal = layout.screenHorizontalPad,
+                                    vertical = layout.screenTopPad,
+                                ),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            ErpEmptyState(
+                                icon = Icons.Rounded.History,
+                                title = "No team activity yet",
+                                subtitle = "Warehouse updates, physical count changes, and teammate joins will appear here.",
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .widthIn(max = 840.dp)
+                                .align(Alignment.TopCenter)
+                                .fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = layout.screenHorizontalPad,
+                                end = layout.screenHorizontalPad,
+                                top = layout.screenTopPad,
+                                bottom = 96.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(layout.elementGap),
+                        ) {
+                            items(
+                                items = events,
+                                key = { it.id },
+                                contentType = { "activity_row" },
+                            ) { event ->
+                                ActivityEventRow(event = event)
+                            }
+                            if (model.hasMoreItems || model.isLoadingMore || model.isOfflineCacheEnd) {
+                                item(key = "activity_load_more", contentType = "pagination_footer") {
+                                    PaginationFooterRow(
+                                        shownCount = events.size,
+                                        totalLoadedCount = model.totalLoadedCount,
+                                        hasMoreItems = model.hasMoreItems,
+                                        isLoadingMore = model.isLoadingMore,
+                                        hasMoreLocal = model.hasMoreLocal,
+                                        isOfflineCacheEnd = model.isOfflineCacheEnd,
+                                        itemLabel = "events",
+                                        testTagPrefix = "activity",
+                                        onLoadMore = onLoadMore,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -119,9 +169,12 @@ fun ActivityFeedScreen(
 
 @Composable
 private fun ActivityEventRow(event: StockActivity) {
-    val formatter = remember { SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()) }
-    val timestamp = event.createdAt ?: Timestamp.now()
-    val timeText = remember(timestamp.seconds) { formatter.format(timestamp.toDate()) }
+    val createdAt = event.createdAt
+    val timeText = remember(createdAt?.seconds, createdAt?.nanoseconds) {
+        createdAt?.toDate()?.let { date ->
+            activityEventTimeFormat.get()?.format(date)
+        } ?: "Syncing..."
+    }
     val semantic = LocalErpSemanticColors.current
 
     val (icon, tint, containerColor, verb) = when (event.action) {
@@ -163,16 +216,12 @@ private fun ActivityEventRow(event: StockActivity) {
         )
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ErpCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -229,7 +278,7 @@ private fun ActivityEventRow(event: StockActivity) {
             if (event.action != ActivityAction.MEMBER_JOINED.value && event.action != ActivityAction.DELETED.value) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = ErpTokens.ChipShape,
                 ) {
                     Text(
                         text = "${formatDisplayQty(event.resultingQty)} left",

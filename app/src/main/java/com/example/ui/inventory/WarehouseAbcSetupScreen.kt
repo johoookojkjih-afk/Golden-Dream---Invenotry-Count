@@ -23,15 +23,18 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warehouse
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -39,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -60,6 +64,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,8 +72,20 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.AbcPriorityClass
 import com.example.data.model.InventoryItem
 import com.example.data.model.Warehouse
+import com.example.ui.theme.ErpCard
+import com.example.ui.theme.ErpPrimaryButton
+import com.example.ui.theme.ErpSecondaryButton
+import com.example.ui.theme.ErpTokens
+import com.example.ui.theme.LocalHighContrastMode
+import com.example.ui.theme.erpSoftCardShadow
+import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.ui.theme.tabularMono
 import com.example.util.InventorySearchUtils.searchAndSort
+import com.example.util.QuantityAndSortUtils.formatDisplayQty
+import com.example.util.QuantityAndSortUtils.formatQty
+import com.example.util.QuantityAndSortUtils.parseDecimalOrNull
+import com.example.util.QuantityAndSortUtils.sanitizeDecimalInput
+import com.example.util.WarehouseMatchUtils
 
 private enum class SetupAssignmentMode(val label: String) {
     SINGLE("Single Item Setup"),
@@ -82,6 +99,9 @@ fun WarehouseAbcSetupScreen(
     isMutating: Boolean,
     onAssignWarehouseToItems: (List<InventoryItem>, Warehouse?, () -> Unit) -> Unit,
     onAssignAbcClassToItems: (List<InventoryItem>, AbcPriorityClass, () -> Unit) -> Unit,
+    onAssignMinOrderQtyToItems: (List<InventoryItem>, Double, () -> Unit) -> Unit = { _, _, done -> done() },
+    onWarehouseFilterChange: (String?) -> Unit = {},
+    onLoadMore: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var setupMode by remember { mutableStateOf(SetupAssignmentMode.SINGLE) }
@@ -93,12 +113,15 @@ fun WarehouseAbcSetupScreen(
     var singleItemId by remember { mutableStateOf<String?>(null) }
     var singleWarehouseSelection by remember { mutableStateOf<Warehouse?>(null) }
     var singleAbcSelection by remember { mutableStateOf(AbcPriorityClass.B) }
+    var singleMinOrderText by remember { mutableStateOf("") }
 
     // Bulk multi-item assignment state
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var showBulkWarehouseDialog by remember { mutableStateOf(false) }
     var showBulkAbcDialog by remember { mutableStateOf(false) }
+    var showBulkMinOrderDialog by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
+    val highContrast = LocalHighContrastMode.current
 
     BackHandler(enabled = selectedIds.isNotEmpty()) {
         selectedIds = emptySet()
@@ -132,14 +155,21 @@ fun WarehouseAbcSetupScreen(
 
             is UiState.Success -> {
                 val model = uiState.data
+                val canSupervise = model.isSupervisorOrOwner || model.isWorkspaceOwner
                 val sortedItems = model.items
 
                 val activeSingleItem = remember(sortedItems, singleItemId) {
                     sortedItems.firstOrNull { it.id == singleItemId } ?: sortedItems.firstOrNull()
                 }
+                LaunchedEffect(activeSingleItem?.id, model.warehouses) {
+                    val chosen = activeSingleItem ?: return@LaunchedEffect
+                    singleWarehouseSelection = WarehouseMatchUtils.resolveWarehouseForItem(chosen, model.warehouses)
+                    singleAbcSelection = chosen.resolvedAbcClass
+                    singleMinOrderText = if (chosen.minOrderQty > 0.0) formatQty(chosen.minOrderQty) else ""
+                }
 
                 var displayedItems by remember { mutableStateOf(sortedItems) }
-                LaunchedEffect(sortedItems, searchQuery, filterWarehouseId, filterAbcClass) {
+                LaunchedEffect(sortedItems, model.warehouses, model.batchesByItemId, searchQuery, filterWarehouseId, filterAbcClass) {
                     if (searchQuery.isNotEmpty()) {
                         delay(300L)
                     }
@@ -150,11 +180,12 @@ fun WarehouseAbcSetupScreen(
                             skuSelector = { it.sku },
                             nameSelector = { it.name },
                         ) { item ->
-                            val matchesWh = when (filterWarehouseId) {
-                                null -> true
-                                "" -> item.warehouseId.isBlank()
-                                else -> item.warehouseId == filterWarehouseId
-                            }
+                            val matchesWh = WarehouseMatchUtils.itemMatchesWarehouseFilter(
+                                item = item,
+                                targetWarehouseId = filterWarehouseId,
+                                warehouses = model.warehouses,
+                                batchesForItem = model.batchesByItemId[item.id].orEmpty(),
+                            )
                             val matchesAbc = filterAbcClass == null || item.resolvedAbcClass == filterAbcClass
                             matchesWh && matchesAbc
                         }
@@ -169,24 +200,27 @@ fun WarehouseAbcSetupScreen(
                 }
                 val allVisibleSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedIds }
 
+                val layout = rememberErpLayoutMetrics()
                 LazyColumn(
                     modifier = Modifier
                         .widthIn(max = 920.dp)
                         .fillMaxSize(),
-                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(
+                        start = layout.screenHorizontalPad,
+                        end = layout.screenHorizontalPad,
+                        top = layout.screenTopPad,
+                        bottom = 96.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(layout.elementGap),
                 ) {
                     item(key = "setup_header_card", contentType = "setup_header") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        ErpCard(
+                            contentPadding = PaddingValues(layout.cardPad),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("warehouse_abc_setup_header"),
                         ) {
                             Column(
-                                modifier = Modifier.padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
@@ -195,7 +229,7 @@ fun WarehouseAbcSetupScreen(
                                 ) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.primaryContainer,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = ErpTokens.ButtonShape,
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Tune,
@@ -220,7 +254,7 @@ fun WarehouseAbcSetupScreen(
                                 }
 
                                 Text(
-                                    text = "Assign Warehouse / Depot locations and ABC Cycle Priorities (Class A Weekly, B Monthly, C Quarterly) here. Access stock sync preserves these tags automatically.",
+                                    text = "Assign Warehouse / Depot locations, ABC Cycle Priorities (Class A Weekly, B Monthly, C Quarterly), and Low-Stock Min Order Qty (synced with MS Access ReorderLevel).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -240,16 +274,13 @@ fun WarehouseAbcSetupScreen(
 
                     if (setupMode == SetupAssignmentMode.SINGLE) {
                         item(key = "single_item_setup_card", contentType = "single_setup") {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            ErpCard(
+                                contentPadding = PaddingValues(layout.cardPad),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("single_item_setup_card"),
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
@@ -286,10 +317,12 @@ fun WarehouseAbcSetupScreen(
                                                 singleItemId = chosenId
                                                 val chosen = sortedItems.firstOrNull { it.id == chosenId }
                                                 if (chosen != null) {
-                                                    singleWarehouseSelection = model.warehouses.firstOrNull {
-                                                        it.id == chosen.warehouseId
-                                                    }
+                                                    singleWarehouseSelection = WarehouseMatchUtils.resolveWarehouseForItem(
+                                                        chosen,
+                                                        model.warehouses,
+                                                    )
                                                     singleAbcSelection = chosen.resolvedAbcClass
+                                                    singleMinOrderText = if (chosen.minOrderQty > 0.0) formatQty(chosen.minOrderQty) else ""
                                                 }
                                             },
                                             enableSearch = true,
@@ -344,44 +377,95 @@ fun WarehouseAbcSetupScreen(
                                                 fieldTestTag = "single_setup_abc_dropdown",
                                             )
 
+                                            val parsedMinOrder = if (singleMinOrderText.isBlank()) {
+                                                0.0
+                                            } else {
+                                                parseDecimalOrNull(singleMinOrderText)?.takeIf { it >= 0.0 }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = singleMinOrderText,
+                                                    onValueChange = { input ->
+                                                        sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let {
+                                                            singleMinOrderText = it
+                                                        }
+                                                    },
+                                                    label = { Text("Min Order Qty (Reorder)") },
+                                                    placeholder = { Text("0 (Not set)") },
+                                                    suffix = {
+                                                        Text(
+                                                            text = target.uom.ifBlank { "pcs" },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                        )
+                                                    },
+                                                    enabled = !isMutating && canSupervise,
+                                                    singleLine = true,
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                    modifier = Modifier
+                                                        .weight(1.1f)
+                                                        .testTag("single_setup_min_order_input"),
+                                                )
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        val qty = parsedMinOrder ?: return@FilledTonalButton
+                                                        if (canSupervise) {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            onAssignMinOrderQtyToItems(listOf(target), qty) {}
+                                                        }
+                                                    },
+                                                    enabled = !isMutating && canSupervise && parsedMinOrder != null,
+                                                    shape = ErpTokens.ButtonShape,
+                                                    modifier = Modifier
+                                                        .weight(0.9f)
+                                                        .heightIn(min = ErpTokens.ButtonHeight)
+                                                        .testTag("single_apply_min_order_button"),
+                                                ) {
+                                                    Text("Save Min Qty", maxLines = 1)
+                                                }
+                                            }
+
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                FilledTonalButton(
+                                                ErpSecondaryButton(
                                                     onClick = {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        onAssignWarehouseToItems(listOf(target), singleWarehouseSelection) {}
+                                                        if (canSupervise) {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            onAssignWarehouseToItems(listOf(target), singleWarehouseSelection) {}
+                                                        }
                                                     },
-                                                    enabled = !isMutating,
-                                                    shape = RoundedCornerShape(10.dp),
+                                                    enabled = !isMutating && canSupervise,
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .heightIn(min = 48.dp)
                                                         .testTag("single_apply_warehouse_button"),
                                                 ) {
                                                     Text("Save Warehouse", maxLines = 1)
                                                 }
-                                                Button(
+                                                ErpPrimaryButton(
                                                     onClick = {
-                                                        if (model.isWorkspaceOwner) {
+                                                        if (canSupervise) {
                                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                             onAssignAbcClassToItems(listOf(target), singleAbcSelection) {}
                                                         }
                                                     },
-                                                    enabled = !isMutating && model.isWorkspaceOwner,
-                                                    shape = RoundedCornerShape(10.dp),
+                                                    enabled = !isMutating && canSupervise,
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .heightIn(min = 48.dp)
                                                         .testTag("single_apply_abc_button"),
                                                 ) {
                                                     Text("Save ABC Class", maxLines = 1)
                                                 }
                                             }
-                                            if (!model.isWorkspaceOwner) {
+                                            if (!canSupervise) {
                                                 Text(
-                                                    text = "Only the workspace owner can change ABC Cycle Priority.",
+                                                    text = "Supervisor or Owner role required to edit Warehouse, ABC Priority, or Min Order Setup.",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
@@ -393,27 +477,23 @@ fun WarehouseAbcSetupScreen(
                         }
                     } else {
                         item(key = "bulk_action_card", contentType = "bulk_actions") {
-                            Surface(
-                                color = if (selectedBulkItems.isNotEmpty()) {
+                            ErpCard(
+                                containerColor = if (selectedBulkItems.isNotEmpty()) {
                                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                                 } else {
                                     MaterialTheme.colorScheme.surface
                                 },
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (selectedBulkItems.isNotEmpty()) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                    } else {
-                                        MaterialTheme.colorScheme.outline
-                                    },
-                                ),
+                                borderColor = if (selectedBulkItems.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                },
+                                contentPadding = PaddingValues(layout.cardPad),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("bulk_setup_action_bar"),
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Row(
@@ -456,30 +536,47 @@ fun WarehouseAbcSetupScreen(
                                     ) {
                                         FilledTonalButton(
                                             onClick = { showBulkWarehouseDialog = true },
-                                            enabled = selectedBulkItems.isNotEmpty() && !isMutating,
-                                            shape = RoundedCornerShape(12.dp),
+                                            enabled = selectedBulkItems.isNotEmpty() && !isMutating && canSupervise,
+                                            shape = ErpTokens.ButtonShape,
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .heightIn(min = 48.dp)
+                                                .heightIn(min = ErpTokens.ButtonHeight)
                                                 .testTag("setup_bulk_assign_wh_button"),
                                         ) {
                                             Icon(Icons.Rounded.Warehouse, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("Assign WH (${selectedBulkItems.size})", maxLines = 1)
                                         }
-                                        Button(
+                                        ErpPrimaryButton(
                                             onClick = { showBulkAbcDialog = true },
-                                            enabled = selectedBulkItems.isNotEmpty() && !isMutating && model.isWorkspaceOwner,
-                                            shape = RoundedCornerShape(12.dp),
+                                            enabled = selectedBulkItems.isNotEmpty() && !isMutating && canSupervise,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .heightIn(min = 48.dp)
                                                 .testTag("setup_bulk_assign_abc_button"),
                                         ) {
                                             Icon(Icons.Rounded.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("Assign ABC (${selectedBulkItems.size})", maxLines = 1)
                                         }
+                                    }
+                                    ErpSecondaryButton(
+                                        onClick = { showBulkMinOrderDialog = true },
+                                        enabled = selectedBulkItems.isNotEmpty() && !isMutating && canSupervise,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("setup_bulk_assign_min_order_button"),
+                                    ) {
+                                        Icon(Icons.Rounded.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Set Min Order Qty (${selectedBulkItems.size})", maxLines = 1)
+                                    }
+                                    if (!canSupervise) {
+                                        Text(
+                                            text = "Supervisor or Owner role required to save bulk setup changes.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
                             }
@@ -488,23 +585,21 @@ fun WarehouseAbcSetupScreen(
 
                     // Filter & Search header for the Assignment Table
                     stickyHeader(key = "setup_table_header", contentType = "table_header") {
+                        val headerShape = if (displayedItems.isNotEmpty()) {
+                            RoundedCornerShape(topStart = ErpTokens.CardRadius, topEnd = ErpTokens.CardRadius)
+                        } else {
+                            ErpTokens.CardShape
+                        }
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = if (displayedItems.isNotEmpty()) {
-                                RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
-                            } else {
-                                RoundedCornerShape(12.dp)
-                            },
+                            shape = headerShape,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .erpSoftCardShadow(shape = headerShape)
                                 .border(
                                     width = 1.dp,
                                     color = MaterialTheme.colorScheme.outline,
-                                    shape = if (displayedItems.isNotEmpty()) {
-                                        RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
-                                    } else {
-                                        RoundedCornerShape(12.dp)
-                                    },
+                                    shape = headerShape,
                                 ),
                         ) {
                             Column(
@@ -548,7 +643,10 @@ fun WarehouseAbcSetupScreen(
                                         prefixLabel = "WH",
                                         selectedValue = filterWarehouseId,
                                         options = whFilterOptions,
-                                        onSelect = { filterWarehouseId = it },
+                                        onSelect = { chosenWh ->
+                                            filterWarehouseId = chosenWh
+                                            onWarehouseFilterChange(chosenWh)
+                                        },
                                         isActiveFilter = filterWarehouseId != null,
                                         testTag = "setup_filter_warehouse_dropdown",
                                         modifier = Modifier.weight(1f),
@@ -625,6 +723,7 @@ fun WarehouseAbcSetupScreen(
                                         searchQuery = ""
                                         filterWarehouseId = null
                                         filterAbcClass = null
+                                        onWarehouseFilterChange(null)
                                     }
                                 } else null,
                             )
@@ -644,7 +743,7 @@ fun WarehouseAbcSetupScreen(
                             }
                             val isLast = idx == displayedItems.lastIndex
                             val shape = if (isLast) {
-                                RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+                                RoundedCornerShape(bottomStart = ErpTokens.CardRadius, bottomEnd = ErpTokens.CardRadius)
                             } else {
                                 RoundedCornerShape(0.dp)
                             }
@@ -655,8 +754,12 @@ fun WarehouseAbcSetupScreen(
                                         selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
                                     } else {
                                         singleItemId = item.id
-                                        singleWarehouseSelection = model.warehouses.firstOrNull { it.id == item.warehouseId }
+                                        singleWarehouseSelection = WarehouseMatchUtils.resolveWarehouseForItem(
+                                            item,
+                                            model.warehouses,
+                                        )
                                         singleAbcSelection = item.resolvedAbcClass
+                                        singleMinOrderText = if (item.minOrderQty > 0.0) formatQty(item.minOrderQty) else ""
                                     }
                                 }
                             }
@@ -667,7 +770,7 @@ fun WarehouseAbcSetupScreen(
                                     .clip(shape)
                                     .background(rowBg)
                                     .border(
-                                        width = 0.5.dp,
+                                        width = if (highContrast) 1.dp else 0.5.dp,
                                         color = MaterialTheme.colorScheme.outline,
                                         shape = shape,
                                     )
@@ -728,10 +831,21 @@ fun WarehouseAbcSetupScreen(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        val whLabel = item.warehouseName.ifBlank { "Unassigned Warehouse" }
+                                        val rowMeta = if (item.minOrderQty > 0.0) {
+                                            "$whLabel · Min: ${formatDisplayQty(item.minOrderQty)} ${item.uom.ifBlank { "pcs" }}"
+                                        } else {
+                                            whLabel
+                                        }
                                         Text(
-                                            text = item.warehouseName.ifBlank { "Unassigned Warehouse" },
+                                            text = rowMeta,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (item.isLowStockForReorder) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            fontWeight = if (item.isLowStockForReorder) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -750,13 +864,36 @@ fun WarehouseAbcSetupScreen(
                             }
                         }
                     }
+
+                    if (model.hasMoreItems || model.isLoadingMore || model.isOfflineCacheEnd) {
+                        item(key = "setup_load_more", contentType = "pagination_footer") {
+                            PaginationFooterRow(
+                                shownCount = displayedItems.size,
+                                totalLoadedCount = sortedItems.size,
+                                hasMoreItems = model.hasMoreItems,
+                                isLoadingMore = model.isLoadingMore,
+                                hasMoreLocal = false,
+                                isOfflineCacheEnd = model.isOfflineCacheEnd,
+                                itemLabel = "SKUs",
+                                testTagPrefix = "setup",
+                                onLoadMore = onLoadMore,
+                            )
+                        }
+                    }
                 }
 
                 if (showBulkWarehouseDialog) {
+                    val (commonWhId, commonWhName) = remember(selectedBulkItems, model.warehouses) {
+                        WarehouseMatchUtils.resolveCommonWarehouseForBulk(
+                            items = selectedBulkItems,
+                            warehouses = model.warehouses,
+                        )
+                    }
                     AssignWarehouseDialog(
                         title = "Bulk Assign Warehouse / Depot",
                         subtitle = "Move ${selectedBulkItems.size} selected SKU(s) to a depot.",
-                        currentWarehouseId = selectedBulkItems.firstOrNull()?.warehouseId,
+                        currentWarehouseId = commonWhId,
+                        currentWarehouseName = commonWhName,
                         warehouses = model.warehouses,
                         isSaving = isMutating,
                         onDismiss = { showBulkWarehouseDialog = false },
@@ -786,7 +923,98 @@ fun WarehouseAbcSetupScreen(
                         },
                     )
                 }
+
+                if (showBulkMinOrderDialog) {
+                    BulkMinOrderQtyDialog(
+                        selectedCount = selectedBulkItems.size,
+                        initialQty = selectedBulkItems.firstOrNull()?.minOrderQty ?: 0.0,
+                        isSaving = isMutating,
+                        onDismiss = { showBulkMinOrderDialog = false },
+                        onConfirm = { targetMinOrderQty ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onAssignMinOrderQtyToItems(selectedBulkItems, targetMinOrderQty) {
+                                showBulkMinOrderDialog = false
+                                selectedIds = emptySet()
+                            }
+                        },
+                    )
+                }
             }
         }
     }
 }
+
+@Composable
+private fun BulkMinOrderQtyDialog(
+    selectedCount: Int,
+    initialQty: Double,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (Double) -> Unit,
+) {
+    var qtyText by remember(initialQty) {
+        mutableStateOf(if (initialQty > 0.0) formatQty(initialQty) else "")
+    }
+    val parsedQty = if (qtyText.isBlank()) {
+        0.0
+    } else {
+        parseDecimalOrNull(qtyText)?.takeIf { it >= 0.0 }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        shape = ErpTokens.DialogShape,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.Inventory2,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        },
+        title = { Text("Bulk Set Min Order Qty") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Set the Low-Stock Reorder Level for $selectedCount selected SKU(s). Enter 0 or leave blank to clear reorder alerts.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = qtyText,
+                    onValueChange = { input ->
+                        sanitizeDecimalInput(input, maxWholeDigits = 9, maxDecimals = 3)?.let {
+                            qtyText = it
+                        }
+                    },
+                    label = { Text("Min Order Qty (Reorder Level)") },
+                    placeholder = { Text("0 (Clear threshold)") },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    shape = ErpTokens.ButtonShape,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("bulk_min_order_qty_input"),
+                )
+            }
+        },
+        confirmButton = {
+            ErpPrimaryButton(
+                onClick = { parsedQty?.let(onConfirm) },
+                enabled = !isSaving && parsedQty != null,
+                modifier = Modifier.testTag("confirm_bulk_min_order_button"),
+            ) {
+                Text(if (isSaving) "Saving…" else "Save Min Qty")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSaving) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+

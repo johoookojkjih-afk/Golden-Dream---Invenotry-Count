@@ -31,6 +31,8 @@ class PhysicalCountCsvExporterTest {
                     LocationCountBreakdown("Location B", "w2", "Cold Room", 40.0, "kg"),
                 ),
                 warehouseName = "Main Warehouse",
+                varianceReason = "Spillage / Evaporation / Loss",
+                recountRequired = true,
                 countedByName = "Ali",
                 lastCountedAt = countedAt,
             ),
@@ -42,6 +44,9 @@ class PhysicalCountCsvExporterTest {
                 warehouseName = "North Depot",
                 inStockQty = 20.0,
                 physicalCountQty = 25.0,
+                varianceReason = "Previous Count Error",
+                recountRequired = false,
+                recountVerifiedByName = "Supervisor",
             ),
             InventoryItem(
                 id = "i3",
@@ -95,21 +100,23 @@ class PhysicalCountCsvExporterTest {
 
         assertEquals(5, lines.size)
         assertEquals(
-            "SKU,Item Name,UOM,ERP Closing Balance,Total Physical Count,Good Usable Qty,Damaged / Quarantine Qty,Package Breakdown,Plus/Minus Variance,Status,Warehouse Breakdown,Location Breakdown,Batch & Expiry Breakdown,Counted By,Last Counted Time",
+            "SKU,Item Name,UOM,ERP Closing Balance,Total Physical Count,Good Usable Qty,Damaged / Quarantine Qty,Package Breakdown,Plus/Minus Variance,Status,Variance Reason,Recount Status,Recount Verified By,Warehouse Breakdown,Location Breakdown,Batch & Expiry Breakdown,Counted By,Last Counted Time",
             lines[0],
         )
 
         // Sorted by natural SKU order: CHM-01 -> PKG-02 -> RAW-03 -> UNC-04
-        assertTrue(lines[1].startsWith("CHM-01,\"氢氧化钠 \"\"Caustic Soda\"\", Flakes\",kg,100,90,90,0,,-10,Short (-),"))
-        assertTrue(lines[1].contains("Cold Room: 40 kg | Main Warehouse: 50 kg"))
+        assertTrue(lines[1].startsWith("CHM-01,\"氢氧化钠 \"\"Caustic Soda\"\", Flakes\",kg,100,90,90,0,,-10,Short (-),Spillage / Evaporation / Loss,RECOUNT REQUIRED,,"))
+        assertTrue(lines[1].contains("Main Warehouse: 50 kg | Cold Room: 40 kg"))
         assertTrue(lines[1].contains("Location A (Main Warehouse): 50 kg | Location B (Cold Room): 40 kg"))
-        assertTrue(lines[1].contains("LOT-A: 40 kg [Rcvd 2026-01-12, No Expiry, Cold Room]"))
-        assertTrue(lines[1].contains("LOT-B: 50 kg [Rcvd 2026-02-05, Mfg 2026-02-01, Exp 2029-08-01 (Valid), Main Warehouse, Bay 2]"))
+        // FEFO places LOT-B (expiring 2029-08-01) before LOT-A (No Expiry)
+        val idxLotB = lines[1].indexOf("LOT-B: 50 kg [Rcvd 2026-02-05, Mfg 2026-02-01, Exp 2029-08-01 (Valid), Main Warehouse, Bay 2]")
+        val idxLotA = lines[1].indexOf("LOT-A: 40 kg [Rcvd 2026-01-12, No Expiry, Cold Room]")
+        assertTrue(idxLotB >= 0 && idxLotA > idxLotB)
         assertTrue(lines[1].contains(",Ali,"))
 
-        assertEquals("PKG-02,HDPE Drum,drum,20,25,25,0,,+5,Extra (+),North Depot: 25 drum,,,,", lines[2])
-        assertEquals("RAW-03,Solvent Alpha,liters,50,50,50,0,,0,Match (0),Main Warehouse: 50 liters,,,,", lines[3])
-        assertEquals("UNC-04,Unverified Resin,bags,30,,,,,,Uncounted,,,,,", lines[4])
+        assertEquals("PKG-02,HDPE Drum,drum,20,25,25,0,,+5,Extra (+),Previous Count Error,Verified,Supervisor,North Depot: 25 drum,,,,", lines[2])
+        assertEquals("RAW-03,Solvent Alpha,liters,50,50,50,0,,0,Match (0),,,,Main Warehouse: 50 liters,,,,", lines[3])
+        assertEquals("UNC-04,Unverified Resin,bags,30,,,,,,Uncounted,,,,,,,,", lines[4])
     }
 
     @Test
@@ -149,9 +156,9 @@ class PhysicalCountCsvExporterTest {
         val csv = PhysicalCountCsvExporter.buildReportCsv(items, emptyMap())
         val lines = csv.trimEnd().lines()
         assertEquals(4, lines.size)
-        assertEquals("AER00001,Precision Additive,kg,15,12.375,10.125,2.25,,-2.625,Short (-),Unassigned Warehouse: 12.375 kg,,,,", lines[1])
-        assertEquals("AER00002,Resin Catalyst,kg,40,45.55,45.55,0,,+5.55,Extra (+),Unassigned Warehouse: 45.55 kg,,,,", lines[2])
-        assertEquals("AER00010,Aerosol Valve,pcs,1000,1000,985,15,2 Ctn × 500 = 1000 pcs,0,Match (0),Unassigned Warehouse: 1000 pcs,,,,", lines[3])
+        assertEquals("AER00001,Precision Additive,kg,15,12.375,10.125,2.25,,-2.625,Short (-),,,,Unassigned Warehouse: 12.375 kg,,,,", lines[1])
+        assertEquals("AER00002,Resin Catalyst,kg,40,45.55,45.55,0,,+5.55,Extra (+),,,,Unassigned Warehouse: 45.55 kg,,,,", lines[2])
+        assertEquals("AER00010,Aerosol Valve,pcs,1000,1000,985,15,2 Ctn × 500 = 1000 pcs,0,Match (0),,,,Unassigned Warehouse: 1000 pcs,,,,", lines[3])
     }
 
     @Test
@@ -183,6 +190,8 @@ class PhysicalCountCsvExporterTest {
                 ),
                 countedByUid = "u1",
                 countedByName = "Zain",
+                varianceReason = "Unrecorded Issue / Usage",
+                recountRequired = true,
                 notes = "Found extra drum",
                 countedAt = Timestamp(Date(1_770_000_000_000L)),
             ),
@@ -192,10 +201,10 @@ class PhysicalCountCsvExporterTest {
         val lines = csv.trimEnd().lines()
         assertEquals(2, lines.size)
         assertEquals(
-            "Counted Time,SKU,Item Name,UOM,ERP Closing Balance,Physical Count,Good Usable Qty,Damaged / Quarantine Qty,Package Breakdown,Plus/Minus Variance,Status,Warehouse Breakdown,Location Breakdown,Batch & Expiry Breakdown,Counted By,Notes",
+            "Counted Time,SKU,Item Name,UOM,ERP Closing Balance,Physical Count,Good Usable Qty,Damaged / Quarantine Qty,Package Breakdown,Plus/Minus Variance,Status,Variance Reason,Recount Flagged,Warehouse Breakdown,Location Breakdown,Batch & Expiry Breakdown,Counted By,Notes",
             lines[0],
         )
-        assertTrue(lines[1].contains("CN-801,乙酸乙酯 Solvent,kg,100,105.375,100.125,5.25,4 Drum × 25 + 5.375 = 105.375 kg,+5.375,Extra (+),Main Depot: 65.25 kg | Cold Room: 40.125 kg,Rack 1 (Main Depot): 65.25 kg [2 Drum × 30 + 5.25 = 65.25 kg] | Bay 2 (Cold Room): 40.125 kg,"))
+        assertTrue(lines[1].contains("CN-801,乙酸乙酯 Solvent,kg,100,105.375,100.125,5.25,4 Drum × 25 + 5.375 = 105.375 kg,+5.375,Extra (+),Unrecorded Issue / Usage,RECOUNT REQUIRED,Main Depot: 65.25 kg | Cold Room: 40.125 kg,Rack 1 (Main Depot): 65.25 kg [2 Drum × 30 + 5.25 = 65.25 kg] | Bay 2 (Cold Room): 40.125 kg,"))
         assertTrue(lines[1].contains("LOT-01: 65.25 kg [2 Drum × 30 + 5.25 = 65.25 kg, Rcvd 2026-01-05, Mfg 2026-01-01, Exp 2029-01-01 (Valid), Main Depot]"))
         assertTrue(lines[1].contains("LOT-02: 40.125 kg [Rcvd 2025-12-03, No Expiry, Cold Room]"))
         assertTrue(lines[1].endsWith(",Zain,Found extra drum"))
@@ -252,5 +261,21 @@ class PhysicalCountCsvExporterTest {
         )
         val decoded = bytes.copyOfRange(3, bytes.size).toString(Charsets.UTF_8)
         assertTrue(decoded.contains("乙酸乙酯"))
+    }
+
+    @Test
+    fun escapeCsvCell_neutralizesFormulasWhilePreservingSignedNumbers() {
+        assertEquals("'-1+1", PhysicalCountCsvExporter.escapeCsvCell("-1+1"))
+        assertEquals("'+cmd|'/C calc'!A0", PhysicalCountCsvExporter.escapeCsvCell("+cmd|'/C calc'!A0"))
+        assertEquals("'=SUM(A1:A10)", PhysicalCountCsvExporter.escapeCsvCell("=SUM(A1:A10)"))
+        assertEquals("'@SUM(1+1)", PhysicalCountCsvExporter.escapeCsvCell("@SUM(1+1)"))
+        assertEquals("'\t=1+1", PhysicalCountCsvExporter.escapeCsvCell("\t=1+1"))
+        assertEquals("'  =1+1", PhysicalCountCsvExporter.escapeCsvCell("  =1+1"))
+
+        // Plain signed numbers in Variance column stay numeric
+        assertEquals("-10", PhysicalCountCsvExporter.escapeCsvCell("-10"))
+        assertEquals("+5", PhysicalCountCsvExporter.escapeCsvCell("+5"))
+        assertEquals("-2.625", PhysicalCountCsvExporter.escapeCsvCell("-2.625"))
+        assertEquals("+5.55", PhysicalCountCsvExporter.escapeCsvCell("+5.55"))
     }
 }
