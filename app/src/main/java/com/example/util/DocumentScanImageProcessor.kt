@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -161,6 +163,47 @@ object DocumentScanImageProcessor {
         }
         val decoded = BitmapFactory.decodeFile(filePath, decodeOpts) ?: return null
         return scaleDownIfNeeded(decoded, maxDimensionPx)
+    }
+
+    fun compressImageFileForChatShare(
+        imageFile: File,
+        maxLongEdgePx: Int = SharedScanUtils.SHARED_SCAN_LONG_EDGE_PX,
+        maxBytes: Int = SharedScanUtils.MAX_SHARED_SCAN_PAGE_BYTES,
+    ): Result<CompressedScanPage> {
+        if (!imageFile.exists() || !imageFile.isFile) {
+            return Result.failure(IllegalStateException("Private scan image file is missing on this device."))
+        }
+        val bitmap = decodeFileBitmap(
+            filePath = imageFile.absolutePath,
+            maxDimensionPx = maxLongEdgePx,
+        ) ?: return Result.failure(IllegalStateException("Unable to decode scanned image for sharing."))
+
+        return try {
+            val w = max(1, bitmap.width)
+            val h = max(1, bitmap.height)
+            SharedScanUtils.compressJpegUnderLimit(
+                maxBytes = maxBytes,
+            ) { quality ->
+                ByteArrayOutputStream().use { out ->
+                    val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    check(ok) { "Failed to encode JPEG image for Team Chat sharing." }
+                    out.toByteArray()
+                }
+            }.map { (bytes, qualityUsed) ->
+                CompressedScanPage(
+                    jpegBytes = bytes,
+                    width = w,
+                    height = h,
+                    qualityUsed = qualityUsed,
+                )
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        }
     }
 
     fun rotateBitmapQuarterTurns(source: Bitmap, quarterTurns: Int): Bitmap {

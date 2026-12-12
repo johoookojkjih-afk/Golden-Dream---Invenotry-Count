@@ -3,6 +3,7 @@ package com.example.ui.inventory
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.ChatScanCacheManager
 import com.example.data.model.AbcPriorityClass
 import com.example.data.model.BatchExpiryStatus
 import com.example.data.model.CountHistory
@@ -28,12 +29,15 @@ import com.example.util.DailyAuditTrendPoint
 import com.example.util.DashboardAnalyticsUtils
 import com.example.util.DashboardCategorySummary
 import com.example.util.DeltaSyncMergeUtils
+import com.example.util.DocumentScanImageProcessor
 import com.example.util.InMemorySyncCursorStore
 import com.example.util.InventorySearchUtils.searchAndSort
 import com.example.util.LocationStockSummary
 import com.example.util.OfflinePaginationUtils
 import com.example.util.OperatorAuditSummary
 import com.example.util.ReorderAndExpiryAlertsSummary
+import com.example.util.SharedScanPageInput
+import com.example.util.SharedScanUtils
 import com.example.util.SyncCollectionCursor
 import com.example.util.SyncCursorStore
 import com.example.util.TeamPerformanceRow
@@ -63,6 +67,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -79,6 +84,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -379,6 +385,7 @@ data class WarehousesUiModel(
     val unassignedItemsCount: Int = 0,
     val loadedSkusCount: Int = 0,
     val isSupervisorOrOwner: Boolean = false,
+    val isSessionLocked: Boolean = false,
     val hasMoreItems: Boolean = false,
     val isOfflineCacheEnd: Boolean = false,
     val isLoadingMore: Boolean = false,
@@ -431,6 +438,7 @@ class InventoryViewModel(
     private val currentUserId: String,
     private val networkMonitor: NetworkMonitor,
     private val syncCursorStore: SyncCursorStore = InMemorySyncCursorStore(),
+    private val chatScanCacheManager: ChatScanCacheManager? = null,
 ) : ViewModel() {
 
     private val _selectedWorkspaceId = MutableStateFlow<String?>(null)
@@ -504,6 +512,8 @@ class InventoryViewModel(
     private val _isLoadingMoreBatches = MutableStateFlow(false)
     private val _isLoadingMoreHistory = MutableStateFlow(false)
     private val _isLoadingMoreActivity = MutableStateFlow(false)
+    private val _isSharingScan = MutableStateFlow(false)
+    val isSharingScan: StateFlow<Boolean> = _isSharingScan.asStateFlow()
     private val _warehouseFilterStateVersion = MutableStateFlow(0)
 
     private var loadedWorkspaceId: String? = null
@@ -523,6 +533,8 @@ class InventoryViewModel(
     private val warehouseNameHasMoreMap = mutableMapOf<String, Boolean>()
     private val globalItemsPageFetchMutex = Mutex()
     private val fullHydrationMutex = Mutex()
+    private val expiredScanCleanupAttemptedWorkspaces =
+        java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private var _dashboardListenerActive = false
 
     val currentUid: String
@@ -582,6 +594,18 @@ class InventoryViewModel(
         )
 
     val workspaces: StateFlow<List<Workspace>> = repository.observeWorkspaces(currentUserId)
+        .onEach { list ->
+            val manager = chatScanCacheManager
+            if (manager != null) {
+                val accessibleIds = list
+                    .filter { ws -> currentUserId in ws.memberUids && !ws.isMemberBlocked(currentUserId) }
+                    .map { it.id }
+                    .toSet()
+                withContext(Dispatchers.IO) {
+                    manager.clearAllExcept(accessibleIds)
+                }
+            }
+        }
         .catch { error ->
             unwrapFirestoreOrThrow(error)
             Log.w(TAG, "Error observing workspaces", error)
@@ -660,6 +684,16 @@ class InventoryViewModel(
                         .onEach { snapshot ->
                             _messagesPendingSummary.value =
                                 snapshot.data.count { it.hasPendingWrites } to snapshot.hasPendingWrites
+                            val manager = chatScanCacheManager
+                            if (manager != null) {
+                                val activeSharedIds = snapshot.data
+                                    .filter { it.hasSharedScan && it.id.isNotBlank() }
+                                    .map { it.id }
+                                    .toSet()
+                                withContext(Dispatchers.IO) {
+                                    manager.pruneMissingMessages(workspaceId, activeSharedIds)
+                                }
+                            }
                         }
                         .map<SyncSnapshot<List<TeamMessage>>, UiState<SyncSnapshot<List<TeamMessage>>>> {
                             UiState.Success(it)
@@ -1476,6 +1510,7 @@ class InventoryViewModel(
                         unassignedItemsCount = aggregates.unassignedItemsCount,
                         loadedSkusCount = items.size,
                         isSupervisorOrOwner = activeWs?.isSupervisorOrOwner(currentUserId) == true,
+                        isSessionLocked = activeWs?.isSessionLocked == true,
                         hasMoreItems = pageControl.hasMoreServer && pageControl.isOnline,
                         isOfflineCacheEnd = pageControl.hasMoreServer && !pageControl.isOnline,
                         isLoadingMore = pageControl.isLoadingMore,
@@ -1926,6 +1961,37 @@ class InventoryViewModel(
                     }
                 }
                 wasOffline = !online
+            }
+        }
+        viewModelScope.launch {
+            combine(activeWorkspace, _chatListenerActive, isOnline) { ws, chatActive, online ->
+                Triple(ws, chatActive, online)
+            }.collect { (ws, chatActive, online) ->
+                if (chatActive &&
+                    online &&
+                    ws != null &&
+                    currentUserId in ws.memberUids &&
+                    !ws.isMemberBlocked(currentUserId) &&
+                    ws.isSupervisorOrOwner(currentUserId) &&
+                    expiredScanCleanupAttemptedWorkspaces.add(ws.id)
+                ) {
+                    launch {
+                        val deletedCount = repository.cleanupExpiredSharedScans(ws)
+                        if (deletedCount > 0) {
+                            val manager = chatScanCacheManager
+                            val currentSharedIds = (rawMessagesState.value as? UiState.Success)
+                                ?.data?.data
+                                ?.filter { it.hasSharedScan && it.id.isNotBlank() }
+                                ?.map { it.id }
+                                ?.toSet()
+                            if (manager != null && currentSharedIds != null) {
+                                withContext(Dispatchers.IO) {
+                                    manager.pruneMissingMessages(ws.id, currentSharedIds)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -3404,13 +3470,19 @@ class InventoryViewModel(
 
     fun deleteWarehouse(warehouse: Warehouse, onComplete: () -> Unit = {}) {
         val ws = activeWorkspace.value ?: return
-        if (!ws.isSupervisorOrOwner(currentUserId)) {
-            _snackbarMessages.tryEmit("Only Supervisors or Owners can delete warehouses")
+        deleteWarehouseBlockReason(
+            isSupervisorOrOwner = ws.isSupervisorOrOwner(currentUserId),
+            isSessionLocked = ws.isSessionLocked,
+        )?.let { message ->
+            _snackbarMessages.tryEmit(message)
             return
         }
         val workspaceId = ws.id
         val currentWarehouses = (warehousesState.value as? UiState.Success)?.data?.warehouses.orEmpty()
-        val currentItems = (inventoryState.value as? UiState.Success)?.data?.items.orEmpty()
+        val pendingLocalItems = (_rawItemsState.value as? UiState.Success)?.data?.data
+            ?.filter { it.hasPendingWrites }.orEmpty()
+        val pendingLocalBatches = (_rawBatchesState.value as? UiState.Success)?.data?.data
+            ?.filter { it.hasPendingWrites }.orEmpty()
         val fallback = currentWarehouses.firstOrNull { it.id != warehouse.id && it.isDefault }
             ?: currentWarehouses.firstOrNull { it.id != warehouse.id }
 
@@ -3426,14 +3498,14 @@ class InventoryViewModel(
 
         launchMutation(
             fallbackError = "Unable to delete warehouse",
-            syncOnSuccess = { syncStateFromLocalCache(workspaceId, warehouses = true, items = true) },
+            syncOnSuccess = { syncStateFromLocalCache(workspaceId, warehouses = true, items = true, batches = true) },
             onOffline = {
-                syncStateFromLocalCache(workspaceId, warehouses = true, items = true, delayMs = 150L)
+                syncStateFromLocalCache(workspaceId, warehouses = true, items = true, batches = true, delayMs = 150L)
                 onComplete()
                 _snackbarMessages.tryEmit("Warehouse deletion queued offline — will sync")
             },
             onTimeout = {
-                syncStateFromLocalCache(workspaceId, warehouses = true, items = true, delayMs = 150L)
+                syncStateFromLocalCache(workspaceId, warehouses = true, items = true, batches = true, delayMs = 150L)
                 onComplete()
                 _snackbarMessages.tryEmit("Deleting warehouse ${warehouse.name} — syncing to cloud")
             },
@@ -3445,8 +3517,9 @@ class InventoryViewModel(
             repository.deleteWarehouse(
                 workspaceId = workspaceId,
                 warehouse = warehouse,
-                linkedItems = currentItems,
+                linkedItems = pendingLocalItems,
                 fallbackWarehouse = fallback,
+                linkedBatches = pendingLocalBatches,
             )
         }
     }
@@ -4154,6 +4227,160 @@ class InventoryViewModel(
         }
     }
 
+    fun shareScanPagesToTeamChat(
+        pages: List<SharedScanPageInput>,
+        onResult: (Result<String>) -> Unit = {},
+    ) {
+        if (_isSharingScan.value) return
+        val workspace = activeWorkspace.value
+        if (workspace == null) {
+            val msg = "Join or select a workspace before sharing in Team Chat."
+            _snackbarMessages.tryEmit(msg)
+            onResult(Result.failure(IllegalStateException(msg)))
+            return
+        }
+        if (!isOnline.value) {
+            val msg = "Connect to the internet to share scan images in Team Chat"
+            _snackbarMessages.tryEmit(msg)
+            onResult(Result.failure(IllegalStateException(msg)))
+            return
+        }
+        if (pages.isEmpty() || pages.size > SharedScanUtils.MAX_SHARED_SCAN_PAGES) {
+            val msg = if (pages.isEmpty()) {
+                "Select at least one scan page to share."
+            } else {
+                "Select up to ${SharedScanUtils.MAX_SHARED_SCAN_PAGES} scan pages to share."
+            }
+            _snackbarMessages.tryEmit(msg)
+            onResult(Result.failure(IllegalArgumentException(msg)))
+            return
+        }
+
+        viewModelScope.launch {
+            _isSharingScan.value = true
+            try {
+                if (!isOnline.value) {
+                    val msg = "Connect to the internet to share scan images in Team Chat"
+                    _snackbarMessages.tryEmit(msg)
+                    onResult(Result.failure(IllegalStateException(msg)))
+                    return@launch
+                }
+
+                val compressedPages = withContext(Dispatchers.IO) {
+                    pages.map { pageInput ->
+                        DocumentScanImageProcessor.compressImageFileForChatShare(
+                            imageFile = pageInput.imageFile,
+                            maxLongEdgePx = SharedScanUtils.SHARED_SCAN_LONG_EDGE_PX,
+                            maxBytes = SharedScanUtils.MAX_SHARED_SCAN_PAGE_BYTES,
+                        ).getOrThrow()
+                    }
+                }
+
+                if (!isOnline.value) {
+                    val msg = "Connect to the internet to share scan images in Team Chat"
+                    _snackbarMessages.tryEmit(msg)
+                    onResult(Result.failure(IllegalStateException(msg)))
+                    return@launch
+                }
+
+                val currentItems = (rawItemsState.value as? UiState.Success)?.data?.data.orEmpty()
+                val currentBatches = (rawBatchesState.value as? UiState.Success)?.data?.data.orEmpty()
+                val attachedRefs = SharedScanUtils.buildAttachedScanItemRefs(
+                    attachedItems = pages.flatMap { it.attachedItems },
+                    inventoryItems = currentItems,
+                    batches = currentBatches,
+                    blindCountMode = workspace.blindCountMode,
+                )
+                val scanTitle = SharedScanUtils.deriveSharedScanTitleFromInputs(pages)
+
+                val sendResult = withTimeoutOrNull(30_000L) {
+                    repository.shareScanMessage(
+                        workspaceId = workspace.id,
+                        scanTitle = scanTitle,
+                        pages = compressedPages,
+                        attachedScanItems = attachedRefs,
+                        blindCountMode = workspace.blindCountMode,
+                    )
+                }
+
+                if (sendResult == null) {
+                    val timeoutMsg = "Sharing timed out. Check your internet connection and try again."
+                    _snackbarMessages.tryEmit(timeoutMsg)
+                    onResult(Result.failure(IllegalStateException(timeoutMsg)))
+                } else {
+                    sendResult
+                        .onSuccess {
+                            val pageLabel = if (compressedPages.size == 1) "1 page" else "${compressedPages.size} pages"
+                            val successMsg = "Shared \"$scanTitle\" ($pageLabel) to Team Chat"
+                            _snackbarMessages.tryEmit(successMsg)
+                            onResult(Result.success(successMsg))
+                        }
+                        .onFailure { err ->
+                            val errMsg = err.localizedMessage ?: "Unable to share scan in Team Chat."
+                            _snackbarMessages.tryEmit(errMsg)
+                            onResult(Result.failure(err))
+                        }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val errMsg = e.localizedMessage ?: "Unable to prepare scan images for Team Chat."
+                _snackbarMessages.tryEmit(errMsg)
+                onResult(Result.failure(e))
+            } finally {
+                _isSharingScan.value = false
+            }
+        }
+    }
+
+    suspend fun loadChatScanPageFile(
+        workspaceId: String,
+        messageId: String,
+        pageIndex: Int,
+    ): Result<File> {
+        if (workspaceId.isBlank() || messageId.isBlank() || pageIndex < 0) {
+            return Result.failure(IllegalArgumentException("Invalid scan page reference."))
+        }
+        val ws = activeWorkspace.value
+        if (ws == null || ws.id != workspaceId || currentUserId !in ws.memberUids || ws.isMemberBlocked(currentUserId)) {
+            val manager = chatScanCacheManager
+            if (manager != null) {
+                withContext(Dispatchers.IO) {
+                    manager.clearWorkspace(workspaceId)
+                }
+            }
+            return Result.failure(IllegalAccessException("Workspace access is unavailable."))
+        }
+
+        val manager = chatScanCacheManager
+        val cachedFile = if (manager != null) {
+            withContext(Dispatchers.IO) {
+                manager.getCachedPageFile(workspaceId, messageId, pageIndex)
+            }
+        } else {
+            null
+        }
+        if (cachedFile != null) {
+            return Result.success(cachedFile)
+        }
+
+        val fetched = repository.fetchSharedScanPage(workspaceId, messageId, pageIndex)
+        return fetched.mapCatching { page ->
+            val bytes = page.bytes?.toBytes()
+                ?: throw IllegalStateException("Scan page image data is missing.")
+            withContext(Dispatchers.IO) {
+                if (manager != null) {
+                    manager.writeCachedPage(workspaceId, messageId, pageIndex, bytes)
+                } else {
+                    File.createTempFile("chat_scan_${pageIndex}_", ".jpg").apply {
+                        writeBytes(bytes)
+                        deleteOnExit()
+                    }
+                }
+            }
+        }
+    }
+
     fun deleteTeamMessage(
         message: TeamMessage,
         onComplete: () -> Unit = {},
@@ -4173,7 +4400,15 @@ class InventoryViewModel(
                 repository.deleteTeamMessage(
                     workspaceId = workspaceId,
                     messageId = message.id,
-                ).onFailure { err ->
+                    scanPageCount = message.scanPageCount,
+                ).onSuccess {
+                    val manager = chatScanCacheManager
+                    if (manager != null) {
+                        withContext(Dispatchers.IO) {
+                            manager.clearMessage(workspaceId, message.id)
+                        }
+                    }
+                }.onFailure { err ->
                     val msg = err.localizedMessage ?: "Unable to delete message"
                     errorMsg = msg
                     if (timedOut) {
@@ -4182,6 +4417,12 @@ class InventoryViewModel(
                 }
             }
             if (wasOffline) {
+                val manager = chatScanCacheManager
+                if (manager != null) {
+                    withContext(Dispatchers.IO) {
+                        manager.clearMessage(workspaceId, message.id)
+                    }
+                }
                 _isMutating.value = false
                 onComplete()
                 _snackbarMessages.tryEmit("Message deletion queued offline")
@@ -4455,7 +4696,12 @@ class InventoryViewModel(
             result.onSuccess { ws ->
                 _selectedWorkspaceId.value = ws.id
                 onComplete()
-                _snackbarMessages.tryEmit("Created \"${ws.name}\" · Code: ${ws.joinCode}")
+                val msg = if (ws.defaultWarehouseCreated) {
+                    "Created \"${ws.name}\" · Code: ${ws.joinCode}"
+                } else {
+                    "Workspace created, but the default warehouse could not be created. Add one in Warehouses."
+                }
+                _snackbarMessages.tryEmit(msg)
             }.onFailure { err ->
                 _snackbarMessages.tryEmit(err.localizedMessage ?: "Failed to create workspace")
             }
@@ -4619,6 +4865,12 @@ class InventoryViewModel(
             result.onSuccess {
                 _selectedWorkspaceId.value = null
                 _cachedRecentHistory.value = emptyList()
+                val manager = chatScanCacheManager
+                if (manager != null) {
+                    withContext(Dispatchers.IO) {
+                        manager.clearWorkspace(ws.id)
+                    }
+                }
                 onComplete()
                 _snackbarMessages.tryEmit("Left workspace \"${ws.name}\"")
             }.onFailure { err ->
@@ -4714,5 +4966,17 @@ internal fun matchesQuickCountStatus(
     QuickCountStatusFilter.SHORT -> item.varianceStatus == CountVarianceStatus.SHORTAGE
     QuickCountStatusFilter.EXTRA -> item.varianceStatus == CountVarianceStatus.OVERAGE
     QuickCountStatusFilter.MATCHED -> item.varianceStatus == CountVarianceStatus.MATCH
+}
+
+internal const val LOCKED_SESSION_DELETE_WAREHOUSE_MESSAGE =
+    "Unlock the count session before deleting a warehouse."
+
+internal fun deleteWarehouseBlockReason(
+    isSupervisorOrOwner: Boolean,
+    isSessionLocked: Boolean,
+): String? = when {
+    !isSupervisorOrOwner -> "Only Supervisors or Owners can delete warehouses"
+    isSessionLocked -> LOCKED_SESSION_DELETE_WAREHOUSE_MESSAGE
+    else -> null
 }
 

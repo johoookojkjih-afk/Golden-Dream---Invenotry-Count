@@ -12,6 +12,7 @@ import com.example.data.local.ScannedDocumentSearchResult
 import com.example.data.local.ScannedDocumentWithItems
 import com.example.util.NormalizedCropRect
 import com.example.util.ScanFilterMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -141,6 +142,48 @@ class PrivateScansViewModel(
             }.onFailure { err ->
                 _isSaving.value = false
                 _snackbarMessages.tryEmit(err.localizedMessage ?: "Failed to save private scan")
+            }
+        }
+    }
+
+    fun saveScannedPages(
+        pageUris: List<Uri>,
+        baseTitle: String,
+        onSaved: (firstDocumentId: String) -> Unit,
+    ) {
+        if (pageUris.isEmpty() || _isSaving.value) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            try {
+                val batchOutcome = repository.saveScannedPagesFromUris(
+                    pageUris = pageUris,
+                    baseTitle = baseTitle,
+                )
+                val saved = batchOutcome.savedOutcomes
+                if (saved.isNotEmpty()) {
+                    val msg = when {
+                        batchOutcome.failedCount > 0 ->
+                            "Saved ${saved.size} scan(s); ${batchOutcome.failedCount} page(s) failed (${batchOutcome.errorMessage ?: "storage error"})"
+                        saved.size == 1 && saved.first().extractedText.isNotBlank() ->
+                            "Scan & extracted text saved privately in app"
+                        saved.size == 1 ->
+                            "Scan saved privately in app"
+                        saved.any { it.extractedText.isNotBlank() } ->
+                            "${saved.size} scanned pages & extracted text saved privately"
+                        else ->
+                            "${saved.size} scanned pages saved privately in app"
+                    }
+                    _snackbarMessages.tryEmit(msg)
+                    onSaved(saved.first().documentId)
+                } else {
+                    _snackbarMessages.tryEmit(batchOutcome.errorMessage ?: "Failed to save scanned document")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _snackbarMessages.tryEmit(e.localizedMessage ?: "Failed to save scanned document")
+            } finally {
+                _isSaving.value = false
             }
         }
     }

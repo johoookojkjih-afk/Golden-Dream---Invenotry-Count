@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.example.util.QuantityAndSortUtils.isZeroQty
 import com.example.util.QuantityAndSortUtils.roundQty3
 import com.google.firebase.Timestamp
+import com.google.firebase.firestore.Blob
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -93,6 +94,7 @@ data class Workspace(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
     @get:Exclude val hasPendingWrites: Boolean = false,
+    @get:Exclude val defaultWarehouseCreated: Boolean = true,
 ) {
     @get:Exclude
     val isSessionLocked: Boolean
@@ -616,6 +618,34 @@ data class TaggedItemRef(
 
 @Keep
 @IgnoreExtraProperties
+data class SharedScanItemRef(
+    val itemId: String = "",
+    val sku: String = "",
+    val itemName: String = "",
+    val qty: String = "",
+    val uom: String = "",
+    val warehouseName: String = "",
+    val batchNumber: String = "",
+    val expiryDate: String = "",
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SharedScanPage(
+    @DocumentId val id: String = "",
+    val bytes: Blob? = null,
+    val contentType: String = "image/jpeg",
+    val width: Int = 0,
+    val height: Int = 0,
+    val expireAt: Timestamp? = null,
+) {
+    @get:Exclude
+    val pageIndex: Int
+        get() = id.toIntOrNull() ?: 0
+}
+
+@Keep
+@IgnoreExtraProperties
 data class TeamMessage(
     @DocumentId val id: String = "",
     val workspaceId: String = "",
@@ -624,6 +654,10 @@ data class TeamMessage(
     val text: String = "",
     val tag: String = MessageTagPriority.NOTE.label,
     val taggedItems: List<TaggedItemRef> = emptyList(),
+    val scanTitle: String = "",
+    val scanPageCount: Int = 0,
+    val attachedScanItems: List<SharedScanItemRef> = emptyList(),
+    val expireAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @get:Exclude val hasPendingWrites: Boolean = false,
 ) {
@@ -632,6 +666,10 @@ data class TeamMessage(
         get() = MessageTagPriority.entries.firstOrNull {
             it.label.equals(tag, ignoreCase = true) || it.name.equals(tag, ignoreCase = true)
         } ?: MessageTagPriority.NOTE
+
+    @get:Exclude
+    val hasSharedScan: Boolean
+        get() = scanPageCount > 0
 }
 
 data class CsvItemDraft(

@@ -96,6 +96,8 @@ import com.example.ui.theme.erpSoftCardShadow
 import com.example.ui.theme.rememberErpLayoutMetrics
 import com.example.ui.theme.tabularMono
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
+import com.example.util.SharedScanPageInput
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -108,6 +110,17 @@ private enum class TeamChatSubTab {
 fun TeamChatScreen(
     uiState: UiState<TeamChatUiModel>,
     isMutating: Boolean,
+    isOnline: Boolean = true,
+    isSharingScan: Boolean = false,
+    onShareScanToChat: (
+        pages: List<SharedScanPageInput>,
+        onResult: (Result<String>) -> Unit,
+    ) -> Unit = { _, _ -> },
+    onLoadScanPage: suspend (
+        workspaceId: String,
+        messageId: String,
+        pageIndex: Int,
+    ) -> Result<File> = { _, _, _ -> Result.failure(IllegalStateException("Scan loading unavailable")) },
     onSendMessage: (
         text: String,
         tag: MessageTagPriority,
@@ -132,9 +145,15 @@ fun TeamChatScreen(
     var showTagPicker by remember { mutableStateOf(false) }
     var deletingMessage by remember { mutableStateOf<TeamMessage?>(null) }
 
-    val inventoryItems = (uiState as? UiState.Success)?.data?.items.orEmpty()
+    val successModel = (uiState as? UiState.Success)?.data
+    val inventoryItems = successModel?.items.orEmpty()
+    val blindCountMode = successModel?.blindCountMode == true
     val (scanController, scanUiState) = rememberPrivateScanHost(
         inventoryItems = inventoryItems,
+        isOnline = isOnline,
+        blindCountMode = blindCountMode,
+        isSharingToChat = isSharingScan,
+        onShareScanToChat = onShareScanToChat,
         onShowMessage = onShowMessage,
         onScanSaved = {
             activeSubTab = TeamChatSubTab.SCANNED_DOCS
@@ -179,6 +198,7 @@ fun TeamChatScreen(
                 val semantic = LocalErpSemanticColors.current
                 val listState = rememberLazyListState()
                 val scope = rememberCoroutineScope()
+                var viewingSharedScanMessage by remember { mutableStateOf<TeamMessage?>(null) }
                 val showJumpToLatest by remember {
                     derivedStateOf { listState.canScrollForward }
                 }
@@ -406,6 +426,9 @@ fun TeamChatScreen(
                                         message = msg,
                                         isMine = isMine,
                                         timestampText = tsText,
+                                        blindCountMode = model.blindCountMode,
+                                        onLoadScanPage = onLoadScanPage,
+                                        onOpenSharedScan = { viewingSharedScanMessage = msg },
                                         onTaggedItemClick = onTaggedItemClick,
                                         onRequestDelete = if (isMine) {
                                             { deletingMessage = msg }
@@ -726,10 +749,20 @@ fun TeamChatScreen(
                         onDismissRequest = { if (!isMutating) deletingMessage = null },
                         shape = ErpTokens.DialogShape,
                         containerColor = MaterialTheme.colorScheme.surface,
-                        title = { Text("Delete this message?") },
+                        title = {
+                            Text(
+                                if (targetMsg.hasSharedScan) {
+                                    "Delete this scan message for everyone?"
+                                } else {
+                                    "Delete this message?"
+                                },
+                            )
+                        },
                         text = {
                             val preview = targetMsg.text.trim().ifBlank {
-                                "${targetMsg.taggedItems.size} tagged SKU(s)"
+                                targetMsg.scanTitle.trim().ifBlank {
+                                    "${targetMsg.taggedItems.size} tagged SKU(s)"
+                                }
                             }
                             Text("Remove \"$preview\" from team chat for all members?")
                         },
@@ -757,6 +790,14 @@ fun TeamChatScreen(
                             }
                         },
                         modifier = Modifier.testTag("delete_chat_message_dialog"),
+                    )
+                }
+
+                viewingSharedScanMessage?.let { scanMsg ->
+                    FullscreenSharedScanPagerDialog(
+                        message = scanMsg,
+                        onLoadScanPage = onLoadScanPage,
+                        onDismiss = { viewingSharedScanMessage = null },
                     )
                 }
             }
@@ -827,15 +868,19 @@ private fun TeamMessageBubble(
     message: TeamMessage,
     isMine: Boolean,
     timestampText: String,
+    blindCountMode: Boolean,
+    onLoadScanPage: suspend (workspaceId: String, messageId: String, pageIndex: Int) -> Result<File>,
+    onOpenSharedScan: () -> Unit,
     onTaggedItemClick: (String) -> Unit,
     onRequestDelete: (() -> Unit)? = null,
 ) {
     val semantic = LocalErpSemanticColors.current
     val (tagBg, tagFg) = priorityTagColors(message.tagEnum)
-    val bubbleBg = if (isMine) {
-        semantic.primaryLight
-    } else {
-        MaterialTheme.colorScheme.surface
+    val bubbleBg = when {
+        message.hasSharedScan && isMine -> MaterialTheme.colorScheme.surfaceContainerLow
+        message.hasSharedScan -> MaterialTheme.colorScheme.surface
+        isMine -> semantic.primaryLight
+        else -> MaterialTheme.colorScheme.surface
     }
     val bubbleBorder = if (message.tagEnum == MessageTagPriority.URGENT ||
         message.tagEnum == MessageTagPriority.SHORTAGE_ALERT ||
@@ -856,7 +901,7 @@ private fun TeamMessageBubble(
             border = BorderStroke(1.dp, bubbleBorder),
             modifier = Modifier
                 .widthIn(max = 560.dp)
-                .fillMaxWidth(0.92f)
+                .fillMaxWidth(0.85f)
                 .erpSoftCardShadow(shape = ErpTokens.CardShape)
                 .testTag("chat_message_${message.id}"),
         ) {
@@ -910,6 +955,16 @@ private fun TeamMessageBubble(
                         text = message.text,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                if (message.hasSharedScan) {
+                    ChatSharedScanBubbleContent(
+                        message = message,
+                        blindCountMode = blindCountMode,
+                        onLoadScanPage = onLoadScanPage,
+                        onOpenFullscreenPager = onOpenSharedScan,
+                        onTaggedItemClick = onTaggedItemClick,
                     )
                 }
 

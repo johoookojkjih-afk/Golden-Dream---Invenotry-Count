@@ -1,12 +1,15 @@
 package com.example.ui.scans
 
+import android.app.Activity
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -86,6 +89,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.local.PrivateScanSearchUtils
 import com.example.data.local.ScannedDocumentSearchResult
+import com.example.data.local.ScannedDocumentWithItems
 import com.example.data.model.InventoryItem
 import com.example.ui.inventory.ErpEmptyState
 import com.example.ui.theme.ErpCard
@@ -98,6 +102,11 @@ import com.example.ui.theme.tabularMono
 import com.example.util.DocumentScanImageProcessor
 import com.example.util.ScanFilterMode
 import com.example.util.ScanTextExtractor
+import com.example.util.SharedScanPageInput
+import com.example.util.SharedScanUtils
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -122,6 +131,13 @@ class PrivateScanFlowController(
 @Composable
 fun rememberPrivateScanHost(
     inventoryItems: List<InventoryItem> = emptyList(),
+    isOnline: Boolean = true,
+    blindCountMode: Boolean = false,
+    isSharingToChat: Boolean = false,
+    onShareScanToChat: (
+        pages: List<SharedScanPageInput>,
+        onResult: (Result<String>) -> Unit,
+    ) -> Unit = { _, _ -> },
     onShowMessage: (String) -> Unit,
     onScanSaved: (documentId: String) -> Unit = {},
 ): Pair<PrivateScanFlowController, PrivateScansUiState> {
@@ -135,6 +151,8 @@ fun rememberPrivateScanHost(
     )
 
     val context = LocalContext.current
+    val currentOnShowMessage = androidx.compose.runtime.rememberUpdatedState(onShowMessage)
+    val currentOnScanSaved = androidx.compose.runtime.rememberUpdatedState(onScanSaved)
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedDocument by viewModel.selectedDocument.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
@@ -142,7 +160,7 @@ fun rememberPrivateScanHost(
 
     LaunchedEffect(viewModel) {
         viewModel.snackbarMessages.collect { msg ->
-            onShowMessage(msg)
+            currentOnShowMessage.value(msg)
         }
     }
 
@@ -172,7 +190,7 @@ fun rememberPrivateScanHost(
         }
     }
 
-    val launchCamera: () -> Unit = {
+    val launchLegacyCamera: () -> Unit = {
         runCatching {
             val uri = viewModel.createTempCameraCaptureUri()
             pendingCameraUri = uri
@@ -180,7 +198,87 @@ fun rememberPrivateScanHost(
         }.onFailure { err ->
             pendingCameraUri?.let { viewModel.cleanupTempCapture(it) }
             pendingCameraUri = null
-            onShowMessage(err.localizedMessage ?: "No camera app available on this device")
+            currentOnShowMessage.value(err.localizedMessage ?: "No camera app available on this device")
+        }
+    }
+
+    val scannerOptions = remember {
+        GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setPageLimit(10)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+    }
+
+    val documentScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        when (result.resultCode) {
+            Activity.RESULT_OK -> {
+                val scanningResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+                val pageUris = scanningResult?.pages.orEmpty().map { it.imageUri }
+                if (pageUris.isEmpty()) {
+                    currentOnShowMessage.value("No scanned pages returned")
+                } else {
+                    val baseTitle = "Scan ${SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())}"
+                    viewModel.saveScannedPages(
+                        pageUris = pageUris,
+                        baseTitle = baseTitle,
+                        onSaved = { firstDocId ->
+                            viewModel.selectDocument(firstDocId)
+                            currentOnScanSaved.value(firstDocId)
+                        },
+                    )
+                }
+            }
+            Activity.RESULT_CANCELED -> Unit
+            else -> {
+                currentOnShowMessage.value("Document scanner unavailable — using standard capture")
+                launchLegacyCamera()
+            }
+        }
+    }
+
+    val launchCamera: () -> Unit = {
+        val activity = context.findActivity()
+        if (activity == null) {
+            currentOnShowMessage.value("Document scanner unavailable — using standard capture")
+            launchLegacyCamera()
+        } else {
+            runCatching {
+                GmsDocumentScanning.getClient(scannerOptions)
+                    .getStartScanIntent(activity)
+                    .addOnSuccessListener { intentSender ->
+                        runCatching {
+                            documentScannerLauncher.launch(
+                                IntentSenderRequest.Builder(intentSender).build(),
+                            )
+                        }.onFailure { err ->
+                            currentOnShowMessage.value(
+                                err.localizedMessage?.let {
+                                    "Document scanner unavailable ($it) — using standard capture"
+                                } ?: "Document scanner unavailable — using standard capture",
+                            )
+                            launchLegacyCamera()
+                        }
+                    }
+                    .addOnFailureListener { err ->
+                        currentOnShowMessage.value(
+                            err.localizedMessage?.let {
+                                "Document scanner unavailable ($it) — using standard capture"
+                            } ?: "Document scanner unavailable — using standard capture",
+                        )
+                        launchLegacyCamera()
+                    }
+            }.onFailure { err ->
+                currentOnShowMessage.value(
+                    err.localizedMessage?.let {
+                        "Document scanner unavailable ($it) — using standard capture"
+                    } ?: "Document scanner unavailable — using standard capture",
+                )
+                launchLegacyCamera()
+            }
         }
     }
 
@@ -190,7 +288,7 @@ fun rememberPrivateScanHost(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
             )
         }.onFailure { err ->
-            onShowMessage(err.localizedMessage ?: "Unable to open photo picker")
+            currentOnShowMessage.value(err.localizedMessage ?: "Unable to open photo picker")
         }
     }
 
@@ -228,11 +326,36 @@ fun rememberPrivateScanHost(
 
     val activeDetail = selectedDocument
     if (activeDetail != null) {
+        val allScans = remember(uiState.results) {
+            uiState.results.map { it.documentWithItems }
+        }
+        val shareCandidatePages = remember(activeDetail, allScans) {
+            SharedScanUtils.resolveSharePageGroup(
+                selected = activeDetail,
+                allScans = allScans,
+            )
+        }
         ScanDetailDialog(
             documentWithItems = activeDetail,
             imageFile = viewModel.resolvePrivateImageFile(activeDetail.document.imageFileName),
             inventoryItems = inventoryItems,
             isExtractingText = isExtractingText,
+            shareCandidatePages = shareCandidatePages,
+            isOnline = isOnline,
+            blindCountMode = blindCountMode,
+            isSharingToChat = isSharingToChat,
+            onShareToChat = { selectedPages, onResult ->
+                val pageInputs = selectedPages.map { pageDoc ->
+                    SharedScanPageInput(
+                        documentId = pageDoc.document.id,
+                        title = pageDoc.document.title,
+                        imageFile = viewModel.resolvePrivateImageFile(pageDoc.document.imageFileName),
+                        attachedItems = pageDoc.attachedItems,
+                    )
+                }
+                onShareScanToChat(pageInputs, onResult)
+            },
+            onShowMessage = onShowMessage,
             onBack = { viewModel.selectDocument(null) },
             onRenameScan = { newTitle, done ->
                 viewModel.renameScan(activeDetail.document.id, newTitle, done)
@@ -926,4 +1049,10 @@ private fun PrivateScanCard(
             )
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

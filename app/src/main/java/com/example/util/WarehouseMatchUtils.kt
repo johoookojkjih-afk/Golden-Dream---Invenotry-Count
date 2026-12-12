@@ -271,4 +271,41 @@ object WarehouseMatchUtils {
             else -> Triple("unassigned", "", "Unassigned Warehouse")
         }
     }
+
+    fun itemMatchesDeletedWarehouse(
+        item: InventoryItem,
+        warehouse: Warehouse,
+    ): Boolean = recordMatchesDeletedWarehouse(
+        rawWarehouseId = item.warehouseId,
+        rawWarehouseName = item.warehouseName,
+        warehouse = warehouse,
+    )
+
+    fun batchMatchesDeletedWarehouse(
+        batch: StockBatch,
+        warehouse: Warehouse,
+    ): Boolean = recordMatchesDeletedWarehouse(
+        rawWarehouseId = batch.warehouseId,
+        rawWarehouseName = batch.warehouseName,
+        warehouse = warehouse,
+    )
+
+    private fun recordMatchesDeletedWarehouse(
+        rawWarehouseId: String,
+        rawWarehouseName: String,
+        warehouse: Warehouse,
+    ): Boolean {
+        val cleanTargetId = warehouse.id.trim()
+        val cleanTargetCode = warehouse.code.trim()
+        val cleanId = rawWarehouseId.trim()
+        if (cleanId.isNotBlank()) {
+            return (cleanTargetId.isNotBlank() && cleanId == cleanTargetId) ||
+                (cleanTargetCode.isNotBlank() && cleanId.equals(cleanTargetCode, ignoreCase = true))
+        }
+        return resolveWarehouseByIdOrName(
+            rawId = "",
+            rawName = rawWarehouseName,
+            warehouses = listOf(warehouse),
+        ) != null
+    }
 }

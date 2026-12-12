@@ -286,6 +286,26 @@ service cloud.firestore {
              (!('physicalCountQty' in entry) || entry.physicalCountQty == null || isValidQty(entry.physicalCountQty));
     }
 
+    function isValidSharedScanItemRef(entry) {
+      return entry is map &&
+             entry.keys().hasAll([
+               'itemId', 'sku', 'itemName', 'qty', 'uom',
+               'warehouseName', 'batchNumber', 'expiryDate'
+             ]) &&
+             entry.keys().hasOnly([
+               'itemId', 'sku', 'itemName', 'qty', 'uom',
+               'warehouseName', 'batchNumber', 'expiryDate'
+             ]) &&
+             entry.itemId is string && entry.itemId.size() <= 128 &&
+             entry.sku is string && entry.sku.size() <= 32 &&
+             entry.itemName is string && entry.itemName.size() >= 1 && entry.itemName.size() <= 120 &&
+             entry.qty is string && entry.qty.size() <= 32 &&
+             entry.uom is string && entry.uom.size() <= 24 &&
+             entry.warehouseName is string && entry.warehouseName.size() <= 60 &&
+             entry.batchNumber is string && entry.batchNumber.size() <= 64 &&
+             entry.expiryDate is string && entry.expiryDate.size() <= 32;
+    }
+
     function isValidTeamMessage(data) {
       return isValidId(data.workspaceId) &&
              data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
@@ -293,8 +313,49 @@ service cloud.firestore {
              data.text is string && data.text.size() <= 1000 &&
              data.tag in ['Note', 'Shortage Alert', 'Expiry Warning', 'Urgent'] &&
              data.taggedItems is list && data.taggedItems.size() <= 20 &&
-             (data.text.size() >= 1 || data.taggedItems.size() >= 1) &&
+             (!('scanTitle' in data) || (data.scanTitle is string && data.scanTitle.size() <= 120)) &&
+             (!('scanPageCount' in data) || (data.scanPageCount is int && data.scanPageCount >= 0 && data.scanPageCount <= 5)) &&
+             (!('attachedScanItems' in data) || (
+               data.attachedScanItems is list &&
+               data.attachedScanItems.size() <= 30 &&
+               (data.attachedScanItems.size() == 0 || isValidSharedScanItemRef(data.attachedScanItems[0]))
+             )) &&
+             (!('expireAt' in data) || data.expireAt == null || (
+               data.expireAt is timestamp &&
+               data.expireAt >= request.time - duration.value(5, 'm') &&
+               data.expireAt <= request.time + duration.value(31, 'd')
+             )) &&
+             (!('scanPageCount' in data) || data.scanPageCount == 0 || ('expireAt' in data && data.expireAt is timestamp)) &&
+             (
+               data.text.size() >= 1 ||
+               data.taggedItems.size() >= 1 ||
+               ('scanPageCount' in data && data.scanPageCount is int && data.scanPageCount >= 1)
+             ) &&
              (data.taggedItems.size() == 0 || isValidTaggedItemRef(data.taggedItems[0]));
+    }
+
+    function isValidScanPage(data) {
+      return data.keys().hasAll(['bytes', 'contentType', 'width', 'height', 'expireAt']) &&
+             data.keys().hasOnly(['bytes', 'contentType', 'width', 'height', 'expireAt']) &&
+             data.bytes is bytes && data.bytes.size() > 0 && data.bytes.size() <= 921600 &&
+             data.contentType == 'image/jpeg' &&
+             data.width is int && data.width >= 1 && data.width <= 4096 &&
+             data.height is int && data.height >= 1 && data.height <= 4096 &&
+             data.expireAt is timestamp &&
+             data.expireAt >= request.time - duration.value(5, 'm') &&
+             data.expireAt <= request.time + duration.value(31, 'd');
+    }
+
+    function isValidScanPageIndexForParent(pageIndex, parentData) {
+      return 'scanPageCount' in parentData &&
+             parentData.scanPageCount is int &&
+             (
+               (pageIndex == '0' && parentData.scanPageCount >= 1) ||
+               (pageIndex == '1' && parentData.scanPageCount >= 2) ||
+               (pageIndex == '2' && parentData.scanPageCount >= 3) ||
+               (pageIndex == '3' && parentData.scanPageCount >= 4) ||
+               (pageIndex == '4' && parentData.scanPageCount >= 5)
+             );
     }
 
     function isValidCountSession(data) {
@@ -728,7 +789,8 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'workspaceId', 'senderUid', 'senderName',
-                           'text', 'tag', 'taggedItems', 'createdAt'
+                           'text', 'tag', 'taggedItems', 'createdAt',
+                           'scanTitle', 'scanPageCount', 'attachedScanItems', 'expireAt'
                          ]) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          isWorkspaceMember(workspaceId);
@@ -738,7 +800,62 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
                          isValidId(workspaceId) &&
                          isWorkspaceMember(workspaceId) &&
-                         existing().senderUid == request.auth.uid;
+                         (
+                           existing().senderUid == request.auth.uid ||
+                           (
+                             isWorkspaceSupervisor(workspaceId) &&
+                             'expireAt' in existing() &&
+                             existing().expireAt is timestamp &&
+                             existing().expireAt <= request.time
+                           )
+                         );
+
+        // 2e-i. Shared Scan Image Pages (Firestore-Only, Atomic Batch with Parent Message)
+        match /scanPages/{pageIndex} {
+          allow get: if isSignedIn() &&
+                        isValidId(workspaceId) &&
+                        isValidId(messageId) &&
+                        pageIndex in ['0', '1', '2', '3', '4'] &&
+                        isWorkspaceMember(workspaceId);
+
+          allow list: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(messageId) &&
+                         isWorkspaceMember(workspaceId);
+
+          allow create: if isSignedIn() &&
+                           isValidId(workspaceId) &&
+                           isValidId(messageId) &&
+                           pageIndex in ['0', '1', '2', '3', '4'] &&
+                           isWorkspaceMember(workspaceId) &&
+                           isValidScanPage(incoming()) &&
+                           existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/messages/$(messageId)) &&
+                           getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/messages/$(messageId)).data.workspaceId == workspaceId &&
+                           getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/messages/$(messageId)).data.senderUid == request.auth.uid &&
+                           isValidScanPageIndexForParent(
+                             pageIndex,
+                             getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/messages/$(messageId)).data
+                           );
+
+          allow update: if false;
+
+          allow delete: if isSignedIn() &&
+                           isValidId(workspaceId) &&
+                           isValidId(messageId) &&
+                           isWorkspaceMember(workspaceId) &&
+                           (
+                             (
+                               exists(/databases/$(database)/documents/workspaces/$(workspaceId)/messages/$(messageId)) &&
+                               get(/databases/$(database)/documents/workspaces/$(workspaceId)/messages/$(messageId)).data.senderUid == request.auth.uid
+                             ) ||
+                             (
+                               isWorkspaceSupervisor(workspaceId) &&
+                               'expireAt' in existing() &&
+                               existing().expireAt is timestamp &&
+                               existing().expireAt <= request.time
+                             )
+                           );
+        }
       }
     }
 

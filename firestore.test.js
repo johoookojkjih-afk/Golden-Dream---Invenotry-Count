@@ -2269,4 +2269,378 @@ test("Supervisor Roles & Reorder Level (minOrderQty): owner promotes/demotes sup
   await assertFails(wsBobRef.update({ blindCountMode: false, updatedAt: now }));
 });
 
+function createFirestoreBlob(sizeBytes) {
+  const compatApp = require(
+    require.resolve("firebase/compat/app", {
+      paths: [
+        __dirname,
+        "/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules",
+      ],
+    })
+  );
+  require(
+    require.resolve("firebase/compat/firestore", {
+      paths: [
+        __dirname,
+        "/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules",
+      ],
+    })
+  );
+  const firebaseCompat = compatApp.default || compatApp;
+  const bytes = new Uint8Array(sizeBytes);
+  if (sizeBytes > 0) bytes[0] = 0xff;
+  if (sizeBytes > 1) bytes[1] = 0xd8;
+  return firebaseCompat.firestore.Blob.fromUint8Array(bytes);
+}
+
+test("Shared Scans in Team Chat: atomic batch create, member read, blocked/non-member denial, 5-page & 900KB limits, sender delete, expired supervisor cleanup, and session lock bypass", async () => {
+  await seedWorkspaceAndItem();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = adminTimestamp();
+  const expireAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+  // Add Bob as member & lock the count session to confirm session lock does NOT block Team Chat scans
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db
+      .collection("workspaces")
+      .doc("ws_alice")
+      .update({
+        memberUids: [ALICE_UID, BOB_UID],
+        activeSessionStatus: "LOCKED",
+      });
+  });
+
+  const wsAliceRef = aliceDb.collection("workspaces").doc("ws_alice");
+  const msgRef = wsAliceRef.collection("messages").doc("msg_scan_1");
+  const page0Ref = msgRef.collection("scanPages").doc("0");
+  const page1Ref = msgRef.collection("scanPages").doc("1");
+
+  const smallBlob = createFirestoreBlob(2048);
+  const sharedItems = [
+    {
+      itemId: "item_1",
+      sku: "LBL-400",
+      itemName: "Thermal Labels",
+      qty: "40",
+      uom: "rolls",
+      warehouseName: "Main Warehouse",
+      batchNumber: "LOT-2026A",
+      expiryDate: "2027-01-31",
+    },
+  ];
+
+  // 1. Atomic WriteBatch: message + 2 scanPages succeeds for active member (sender) even while session is LOCKED
+  const createBatch = aliceDb.batch();
+  createBatch.set(msgRef, {
+    workspaceId: "ws_alice",
+    senderUid: ALICE_UID,
+    senderName: "Alice",
+    text: "",
+    tag: "Note",
+    taggedItems: [],
+    scanTitle: "Receiving Slip #402",
+    scanPageCount: 2,
+    attachedScanItems: sharedItems,
+    expireAt,
+    createdAt: now,
+  });
+  createBatch.set(page0Ref, {
+    bytes: smallBlob,
+    contentType: "image/jpeg",
+    width: 960,
+    height: 1280,
+    expireAt,
+  });
+  createBatch.set(page1Ref, {
+    bytes: smallBlob,
+    contentType: "image/jpeg",
+    width: 960,
+    height: 1280,
+    expireAt,
+  });
+  await assertSucceeds(createBatch.commit());
+
+  // 2. Active workspace member (Bob) CAN get & list message and scanPages
+  await assertSucceeds(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_scan_1")
+      .get()
+  );
+  await assertSucceeds(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_scan_1")
+      .collection("scanPages")
+      .doc("0")
+      .get()
+  );
+  await assertSucceeds(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_scan_1")
+      .collection("scanPages")
+      .get()
+  );
+
+  // 3. Non-member (Charlie) DENIED read & write on scanPages
+  await assertFails(
+    charlieDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_scan_1")
+      .collection("scanPages")
+      .doc("0")
+      .get()
+  );
+  await assertFails(
+    charlieDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_scan_1")
+      .collection("scanPages")
+      .get()
+  );
+
+  // 4. Orphan scanPage write (without parent message) and non-sender page write DENIED
+  await assertFails(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_scan_1")
+      .collection("scanPages")
+      .doc("0")
+      .set({
+        bytes: smallBlob,
+        contentType: "image/jpeg",
+        width: 800,
+        height: 1000,
+        expireAt,
+      })
+  );
+  await assertFails(
+    aliceDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_orphan")
+      .collection("scanPages")
+      .doc("0")
+      .set({
+        bytes: smallBlob,
+        contentType: "image/jpeg",
+        width: 800,
+        height: 1000,
+        expireAt,
+      })
+  );
+
+  // 5. Page index beyond scanPageCount or > 5 pages DENIED
+  const badPageCountBatch = aliceDb.batch();
+  const msgOverRef = wsAliceRef.collection("messages").doc("msg_scan_over");
+  badPageCountBatch.set(msgOverRef, {
+    workspaceId: "ws_alice",
+    senderUid: ALICE_UID,
+    senderName: "Alice",
+    text: "Too many pages",
+    tag: "Note",
+    taggedItems: [],
+    scanTitle: "Over limit",
+    scanPageCount: 6,
+    attachedScanItems: [],
+    expireAt,
+    createdAt: now,
+  });
+  badPageCountBatch.set(msgOverRef.collection("scanPages").doc("5"), {
+    bytes: smallBlob,
+    contentType: "image/jpeg",
+    width: 800,
+    height: 1000,
+    expireAt,
+  });
+  await assertFails(badPageCountBatch.commit());
+
+  const mismatchIdxBatch = aliceDb.batch();
+  const msgMismatchRef = wsAliceRef.collection("messages").doc("msg_scan_mismatch");
+  mismatchIdxBatch.set(msgMismatchRef, {
+    workspaceId: "ws_alice",
+    senderUid: ALICE_UID,
+    senderName: "Alice",
+    text: "Mismatch index",
+    tag: "Note",
+    taggedItems: [],
+    scanTitle: "Mismatch",
+    scanPageCount: 1,
+    attachedScanItems: [],
+    expireAt,
+    createdAt: now,
+  });
+  mismatchIdxBatch.set(msgMismatchRef.collection("scanPages").doc("1"), {
+    bytes: smallBlob,
+    contentType: "image/jpeg",
+    width: 800,
+    height: 1000,
+    expireAt,
+  });
+  await assertFails(mismatchIdxBatch.commit());
+
+  // 6. Page Blob over 900 KB (> 921600 bytes) DENIED
+  const oversizedBlob = createFirestoreBlob(950000);
+  const oversizeBatch = aliceDb.batch();
+  const msgOversizeRef = wsAliceRef.collection("messages").doc("msg_scan_oversize");
+  oversizeBatch.set(msgOversizeRef, {
+    workspaceId: "ws_alice",
+    senderUid: ALICE_UID,
+    senderName: "Alice",
+    text: "",
+    tag: "Note",
+    taggedItems: [],
+    scanTitle: "Too big",
+    scanPageCount: 1,
+    attachedScanItems: [],
+    expireAt,
+    createdAt: now,
+  });
+  oversizeBatch.set(msgOversizeRef.collection("scanPages").doc("0"), {
+    bytes: oversizedBlob,
+    contentType: "image/jpeg",
+    width: 1280,
+    height: 1600,
+    expireAt,
+  });
+  await assertFails(oversizeBatch.commit());
+
+  // 7. Updates to scanPages DENIED
+  await assertFails(page0Ref.update({ width: 500 }));
+
+  // 8. Blocked member CANNOT read scanPages or create a scan message
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("workspaces")
+      .doc("ws_alice")
+      .update({
+        blockedMemberUids: [BOB_UID],
+        supervisorUids: [BOB_UID],
+      });
+  });
+  await assertFails(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_scan_1")
+      .collection("scanPages")
+      .doc("0")
+      .get()
+  );
+  const blockedBatch = bobDb.batch();
+  const msgBlockedRef = bobDb
+    .collection("workspaces")
+    .doc("ws_alice")
+    .collection("messages")
+    .doc("msg_scan_blocked");
+  blockedBatch.set(msgBlockedRef, {
+    workspaceId: "ws_alice",
+    senderUid: BOB_UID,
+    senderName: "Bob",
+    text: "Blocked send",
+    tag: "Note",
+    taggedItems: [],
+    scanTitle: "Blocked",
+    scanPageCount: 1,
+    attachedScanItems: [],
+    expireAt,
+    createdAt: now,
+  });
+  blockedBatch.set(msgBlockedRef.collection("scanPages").doc("0"), {
+    bytes: smallBlob,
+    contentType: "image/jpeg",
+    width: 800,
+    height: 1000,
+    expireAt,
+  });
+  await assertFails(blockedBatch.commit());
+
+  // Unblock Bob (as active Supervisor) and verify he STILL cannot delete Alice's active scan,
+  // while Alice CAN atomically delete her own message + pages
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("workspaces")
+      .doc("ws_alice")
+      .update({ blockedMemberUids: [] });
+  });
+  await assertFails(
+    bobDb
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_scan_1")
+      .collection("scanPages")
+      .doc("0")
+      .delete()
+  );
+
+  const deleteBySenderBatch = aliceDb.batch();
+  deleteBySenderBatch.delete(page0Ref);
+  deleteBySenderBatch.delete(page1Ref);
+  deleteBySenderBatch.delete(msgRef);
+  await assertSucceeds(deleteBySenderBatch.commit());
+
+  // 9. Expired scan cleanup: active Supervisor (Bob) CAN delete expired scan + pages in batch
+  const expiredAt = new Date(now.getTime() - 60 * 60 * 1000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const expMsg = db
+      .collection("workspaces")
+      .doc("ws_alice")
+      .collection("messages")
+      .doc("msg_scan_expired");
+    await expMsg.set({
+      workspaceId: "ws_alice",
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      text: "",
+      tag: "Note",
+      taggedItems: [],
+      scanTitle: "Old Scan",
+      scanPageCount: 1,
+      attachedScanItems: [],
+      expireAt: expiredAt,
+      createdAt: expiredAt,
+    });
+    await expMsg.collection("scanPages").doc("0").set({
+      bytes: smallBlob,
+      contentType: "image/jpeg",
+      width: 640,
+      height: 800,
+      expireAt: expiredAt,
+    });
+  });
+
+  const bobExpMsgRef = bobDb
+    .collection("workspaces")
+    .doc("ws_alice")
+    .collection("messages")
+    .doc("msg_scan_expired");
+  const cleanupBatch = bobDb.batch();
+  cleanupBatch.delete(bobExpMsgRef.collection("scanPages").doc("0"));
+  cleanupBatch.delete(bobExpMsgRef);
+  await assertSucceeds(cleanupBatch.commit());
+});
+
+
 

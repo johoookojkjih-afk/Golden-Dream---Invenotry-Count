@@ -165,6 +165,7 @@ fun StockSyncHome(
                     currentUserId = currentUserId,
                     networkMonitor = NetworkMonitor(app),
                     syncCursorStore = SharedPrefsSyncCursorStore(app),
+                    chatScanCacheManager = com.example.data.local.ChatScanCacheManager(app),
                 )
             }
         },
@@ -174,6 +175,7 @@ fun StockSyncHome(
     val workspaces by viewModel.workspaces.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val isMutating by viewModel.isMutating.collectAsStateWithLifecycle()
+    val isSharingScan by viewModel.isSharingScan.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val lastSyncWallTimeMs by viewModel.lastSyncWallTimeMs.collectAsStateWithLifecycle()
     val lastDeltaSummary by viewModel.lastDeltaSummary.collectAsStateWithLifecycle()
@@ -1021,6 +1023,10 @@ fun StockSyncHome(
                                 AppDestination.TEAM_CHAT -> TeamChatScreen(
                                     uiState = teamChatState,
                                     isMutating = isMutating,
+                                    isOnline = isOnline,
+                                    isSharingScan = isSharingScan,
+                                    onShareScanToChat = viewModel::shareScanPagesToTeamChat,
+                                    onLoadScanPage = viewModel::loadChatScanPageFile,
                                     onSendMessage = viewModel::sendTeamMessage,
                                     onDeleteMessage = viewModel::deleteTeamMessage,
                                     onTaggedItemClick = { itemId ->

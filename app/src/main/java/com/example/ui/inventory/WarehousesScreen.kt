@@ -285,6 +285,7 @@ fun WarehousesScreen(
                             val skuCount = model.itemCountByWarehouse[warehouse.id] ?: 0
                             val unitCount = model.stockUnitsByWarehouse[warehouse.id] ?: 0.0
                             val canDelete = canManageWarehouses && (model.warehouses.size > 1 || skuCount == 0)
+                            val deleteEnabled = !model.isSessionLocked
                             val onViewClick = remember(warehouse.id) { { onViewWarehouseInventory(warehouse) } }
                             val onEditClick = remember(warehouse.id) { { editingWarehouse = warehouse } }
                             val onDeleteClick = remember(warehouse.id) { { deletingWarehouse = warehouse } }
@@ -298,6 +299,7 @@ fun WarehousesScreen(
                                 skuCount = skuCount,
                                 unitCount = unitCount,
                                 canDelete = canDelete,
+                                deleteEnabled = deleteEnabled,
                                 onViewStock = onViewClick,
                                 onEdit = onEditClick,
                                 onDelete = onDeleteClick,
@@ -350,17 +352,19 @@ fun WarehousesScreen(
     }
 
     deletingWarehouse?.let { wh ->
-        val skuCount = (uiState as? UiState.Success)?.data?.itemCountByWarehouse?.get(wh.id) ?: 0
+        val successModel = (uiState as? UiState.Success)?.data
+        val skuCount = successModel?.itemCountByWarehouse?.get(wh.id) ?: 0
+        val sessionLocked = successModel?.isSessionLocked == true
         AlertDialog(
             onDismissRequest = { deletingWarehouse = null },
             shape = ErpTokens.DialogShape,
             title = { Text("Delete ${wh.name}?") },
             text = {
                 Text(
-                    if (skuCount > 0) {
-                        "$skuCount item(s) are currently assigned to this warehouse. Deleting it will reassign those items to your remaining default warehouse."
-                    } else {
-                        "This removes the warehouse across all synced team devices."
+                    when {
+                        sessionLocked -> LOCKED_SESSION_DELETE_WAREHOUSE_MESSAGE
+                        skuCount > 0 -> "$skuCount item(s) are currently assigned to this warehouse. Deleting it will reassign those items to your remaining default warehouse."
+                        else -> "This removes the warehouse across all synced team devices."
                     },
                 )
             },
@@ -371,6 +375,7 @@ fun WarehousesScreen(
                         deletingWarehouse = null
                         onDeleteWarehouse(wh)
                     },
+                    enabled = !sessionLocked,
                 ) {
                     Text("Delete")
                 }
@@ -634,6 +639,7 @@ private fun WarehouseTableRow(
     skuCount: Int,
     unitCount: Double,
     canDelete: Boolean,
+    deleteEnabled: Boolean,
     onViewStock: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -808,14 +814,23 @@ private fun WarehouseTableRow(
                     if (canDelete) {
                         IconButton(
                             onClick = onDelete,
+                            enabled = deleteEnabled,
                             modifier = Modifier
                                 .size(btnSize)
                                 .testTag("delete_warehouse_${warehouse.id}"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete ${warehouse.name}",
-                                tint = MaterialTheme.colorScheme.error,
+                                contentDescription = if (deleteEnabled) {
+                                    "Delete ${warehouse.name}"
+                                } else {
+                                    LOCKED_SESSION_DELETE_WAREHOUSE_MESSAGE
+                                },
+                                tint = if (deleteEnabled) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                },
                                 modifier = Modifier.size(16.dp),
                             )
                         }

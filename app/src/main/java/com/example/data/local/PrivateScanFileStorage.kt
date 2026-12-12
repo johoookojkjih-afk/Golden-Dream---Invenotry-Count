@@ -43,6 +43,27 @@ class PrivateScanFileStorage(context: Context) {
         }
     }
 
+    fun copyUriToTempCaptureFile(sourceUri: Uri): File {
+        val tempFile = File(tempCaptureDir, "mlkit_scan_${UUID.randomUUID()}.jpg")
+        try {
+            val input = appContext.contentResolver.openInputStream(sourceUri)
+                ?: throw java.io.IOException("Unable to read scanned image")
+            input.use { inStream ->
+                FileOutputStream(tempFile).use { outStream ->
+                    val copied = inStream.copyTo(outStream)
+                    outStream.flush()
+                    if (copied <= 0L) {
+                        throw java.io.IOException("Scanned image was empty")
+                    }
+                }
+            }
+            return tempFile
+        } catch (t: Throwable) {
+            tempFile.delete()
+            throw t
+        }
+    }
+
     fun savePrivateScanBitmap(bitmap: Bitmap): String {
         val fileName = "scan_${UUID.randomUUID()}.jpg"
         val targetFile = File(privateScansDir, fileName)

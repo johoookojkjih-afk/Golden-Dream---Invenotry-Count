@@ -13,6 +13,8 @@ import com.example.data.model.CountSessionStatus
 import com.example.data.model.InventoryItem
 import com.example.data.model.LocationCountBreakdown
 import com.example.data.model.MessageTagPriority
+import com.example.data.model.SharedScanItemRef
+import com.example.data.model.SharedScanPage
 import com.example.data.model.StockActivity
 import com.example.data.model.StockBatch
 import com.example.data.model.SyncSnapshot
@@ -32,10 +34,14 @@ import com.example.util.AuditAndMergeUtils.sortBatchesFefo
 import com.example.util.QuantityAndSortUtils.isZeroQty
 import com.example.util.QuantityAndSortUtils.naturalSkuComparator
 import com.example.util.QuantityAndSortUtils.roundQty3
+import com.example.util.CompressedScanPage
+import com.example.util.SharedScanUtils
+import com.example.util.WarehouseMatchUtils
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.Blob
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
@@ -57,6 +63,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.security.SecureRandom
+import java.util.Date
+import java.util.concurrent.TimeUnit
 
 data class PagedFirestoreResult<T>(
     val items: List<T>,
@@ -1288,21 +1296,30 @@ class InventoryRepository(
         batch.commit().await()
 
         val defaultWhRef = wsRef.collection("warehouses").document()
-        defaultWhRef.set(
-            mapOf(
-                "workspaceId" to wsRef.id,
-                "code" to "WH-01",
-                "name" to "Main Warehouse",
-                "location" to "Central Facility · Zone A",
-                "managerName" to actorName,
-                "isDefault" to true,
-                "notes" to "Primary dispatch and receiving hub",
-                "updatedByUid" to uid,
-                "updatedByName" to actorName,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            ),
-        ).await()
+        val defaultWhPayload = mapOf(
+            "workspaceId" to wsRef.id,
+            "code" to "WH-01",
+            "name" to "Main Warehouse",
+            "location" to "Central Facility · Zone A",
+            "managerName" to actorName,
+            "isDefault" to true,
+            "notes" to "Primary dispatch and receiving hub",
+            "updatedByUid" to uid,
+            "updatedByName" to actorName,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        var defaultWarehouseCreated = true
+        try {
+            createDefaultWarehouseWithRetry {
+                defaultWhRef.set(defaultWhPayload).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            defaultWarehouseCreated = false
+            Log.w(TAG, "Default warehouse WH-01 creation failed after retry for workspace ${wsRef.id}", e)
+        }
         return Workspace(
             id = wsRef.id,
             name = name,
@@ -1313,6 +1330,7 @@ class InventoryRepository(
             blockedMemberUids = emptyList(),
             teamAllowedModules = Workspace.DEFAULT_TEAM_ALLOWED_MODULES,
             memberCount = 1L,
+            defaultWarehouseCreated = defaultWarehouseCreated,
         )
     }
 
@@ -2209,11 +2227,78 @@ class InventoryRepository(
         }
     }
 
+    private suspend fun fetchLinkedItemsForWarehouse(
+        wsRef: com.google.firebase.firestore.DocumentReference,
+        warehouse: Warehouse,
+    ): List<InventoryItem> {
+        val itemsRef = wsRef.collection("items")
+        val byId = LinkedHashMap<String, InventoryItem>()
+
+        suspend fun collect(query: Query) {
+            query.get().await().documents.forEach { doc ->
+                documentToInventoryItem(doc)?.let { item ->
+                    if (item.id.isNotBlank()) byId[item.id] = item
+                }
+            }
+        }
+
+        val cleanId = warehouse.id.trim()
+        val cleanCode = warehouse.code.trim()
+        val cleanName = warehouse.name.trim()
+
+        if (cleanId.isNotBlank()) {
+            collect(itemsRef.whereEqualTo("warehouseId", cleanId))
+        }
+        if (cleanCode.isNotBlank() && cleanCode != cleanId) {
+            collect(itemsRef.whereEqualTo("warehouseId", cleanCode))
+        }
+        collect(itemsRef.whereEqualTo("warehouseId", ""))
+        if (cleanName.isNotBlank()) {
+            collect(itemsRef.whereEqualTo("warehouseName", cleanName))
+        }
+
+        return byId.values.filter { WarehouseMatchUtils.itemMatchesDeletedWarehouse(it, warehouse) }
+    }
+
+    private suspend fun fetchLinkedBatchesForWarehouse(
+        wsRef: com.google.firebase.firestore.DocumentReference,
+        warehouse: Warehouse,
+    ): List<StockBatch> {
+        val batchesRef = wsRef.collection("batches")
+        val byId = LinkedHashMap<String, StockBatch>()
+
+        suspend fun collect(query: Query) {
+            query.get().await().documents.forEach { doc ->
+                documentToStockBatch(doc)?.let { lot ->
+                    if (lot.id.isNotBlank()) byId[lot.id] = lot
+                }
+            }
+        }
+
+        val cleanId = warehouse.id.trim()
+        val cleanCode = warehouse.code.trim()
+        val cleanName = warehouse.name.trim()
+
+        if (cleanId.isNotBlank()) {
+            collect(batchesRef.whereEqualTo("warehouseId", cleanId))
+        }
+        if (cleanCode.isNotBlank() && cleanCode != cleanId) {
+            collect(batchesRef.whereEqualTo("warehouseId", cleanCode))
+        }
+        collect(batchesRef.whereEqualTo("warehouseId", ""))
+        if (cleanName.isNotBlank()) {
+            collect(batchesRef.whereEqualTo("warehouseName", cleanName))
+        }
+
+        return byId.values.filter { WarehouseMatchUtils.batchMatchesDeletedWarehouse(it, warehouse) }
+    }
+
     suspend fun deleteWarehouse(
         workspaceId: String,
         warehouse: Warehouse,
         linkedItems: List<InventoryItem> = emptyList(),
         fallbackWarehouse: Warehouse? = null,
+        linkedBatches: List<StockBatch> = emptyList(),
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -2225,24 +2310,22 @@ class InventoryRepository(
         val whRef = wsRef.collection("warehouses").document(warehouse.id)
 
         return try {
-            val fallbackId = fallbackWarehouse?.id.orEmpty()
-            val fallbackName = fallbackWarehouse?.name.orEmpty()
-            val itemsToReassign = linkedItems.filter {
-                it.id.isNotBlank() && (
-                    it.warehouseId.trim() == warehouse.id.trim() ||
-                        (it.warehouseId.isBlank() && it.warehouseName.trim().equals(warehouse.name.trim(), ignoreCase = true))
-                    )
-            }
-            val itemChunks = if (itemsToReassign.isEmpty()) emptyList() else itemsToReassign.chunked(400)
-            if (itemChunks.isEmpty()) {
-                val batch = db.batch()
-                batch.delete(whRef)
-                batch.commit().await()
-            } else {
-                var reassignedCount = 0
-                itemChunks.forEachIndexed { idx, chunk ->
+            val fallbackId = fallbackWarehouse?.id?.trim().orEmpty().take(128)
+            val fallbackName = fallbackWarehouse?.name?.trim().orEmpty().take(60)
+            executeDeleteWarehouse(
+                warehouse = warehouse,
+                linkedItemsHint = linkedItems,
+                linkedBatchesHint = linkedBatches,
+                isSessionLocked = {
+                    val wsSnap = runCatching { wsRef.get().await() }.getOrNull()
+                    wsSnap?.getString("activeSessionStatus")
+                        .equals(CountSessionStatus.LOCKED.label, ignoreCase = true)
+                },
+                fetchLinkedItems = { fetchLinkedItemsForWarehouse(wsRef, warehouse) },
+                fetchLinkedBatches = { fetchLinkedBatchesForWarehouse(wsRef, warehouse) },
+                commitReassignChunk = { itemChunk, batchChunk, deleteWarehouseDoc ->
                     val batch = db.batch()
-                    chunk.forEach { item ->
+                    itemChunk.forEach { item ->
                         batch.update(
                             wsRef.collection("items").document(item.id),
                             mapOf(
@@ -2254,26 +2337,24 @@ class InventoryRepository(
                             ),
                         )
                     }
-                    // Delete the warehouse document only with the final reassignment batch so items never dangle on partial failure.
-                    if (idx == itemChunks.lastIndex) {
+                    batchChunk.forEach { lot ->
+                        batch.update(
+                            wsRef.collection("batches").document(lot.id),
+                            mapOf(
+                                "warehouseId" to fallbackId,
+                                "warehouseName" to fallbackName,
+                                "updatedByUid" to uid,
+                                "updatedByName" to actorName,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
+                    if (deleteWarehouseDoc) {
                         batch.delete(whRef)
                     }
-                    try {
-                        batch.commit().await()
-                        reassignedCount += chunk.size
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        if (reassignedCount > 0) {
-                            throw IllegalStateException(
-                                "Reassigned $reassignedCount of ${itemsToReassign.size} SKU(s) before error; warehouse was kept: ${e.localizedMessage ?: "Write failed"}",
-                                e,
-                            )
-                        }
-                        throw e
-                    }
-                }
-            }
+                    batch.commit().await()
+                },
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3203,9 +3284,154 @@ class InventoryRepository(
         }
     }
 
+    suspend fun shareScanMessage(
+        workspaceId: String,
+        scanTitle: String,
+        pages: List<CompressedScanPage>,
+        attachedScanItems: List<SharedScanItemRef>,
+        blindCountMode: Boolean,
+        noteText: String = "",
+        tag: MessageTagPriority = MessageTagPriority.NOTE,
+    ): Result<String> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (workspaceId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Select a workspace before sharing in Team Chat."))
+        }
+        val cleanPages = pages.take(SharedScanUtils.MAX_SHARED_SCAN_PAGES)
+        if (cleanPages.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Select at least one scan page to share."))
+        }
+        if (pages.size > SharedScanUtils.MAX_SHARED_SCAN_PAGES) {
+            return Result.failure(IllegalArgumentException("Up to ${SharedScanUtils.MAX_SHARED_SCAN_PAGES} scan pages can be shared at once."))
+        }
+        if (cleanPages.any { it.jpegBytes.isEmpty() || it.jpegBytes.size >= SharedScanUtils.MAX_SHARED_SCAN_PAGE_BYTES }) {
+            return Result.failure(IllegalArgumentException("A compressed scan page exceeded 700 KB and cannot be shared."))
+        }
+
+        val actorName = currentActorName()
+        val cleanTitle = scanTitle.trim().ifBlank { "Shared Scan" }.take(120)
+        val cleanText = noteText.trim().take(1000)
+        val expireAt = Timestamp(
+            Date(System.currentTimeMillis() + TimeUnit.DAYS.toMillis(SharedScanUtils.SHARED_SCAN_TTL_DAYS)),
+        )
+        val attachedMaps = attachedScanItems
+            .take(SharedScanUtils.MAX_ATTACHED_SCAN_REFS)
+            .map { ref ->
+                mapOf(
+                    "itemId" to ref.itemId.trim().take(128),
+                    "sku" to ref.sku.trim().uppercase().take(32),
+                    "itemName" to ref.itemName.trim().ifBlank { "Item" }.take(120),
+                    "qty" to ref.qty.trim().take(32),
+                    "uom" to ref.uom.trim().take(24),
+                    "warehouseName" to ref.warehouseName.trim().take(60),
+                    "batchNumber" to ref.batchNumber.trim().take(64),
+                    "expiryDate" to ref.expiryDate.trim().take(32),
+                )
+            }
+        val safeTaggedMaps = SharedScanUtils.filterTaggedMapsForBlindMode(
+            taggedMaps = emptyList(),
+            blindCountMode = blindCountMode,
+        )
+
+        val wsRef = db.collection("workspaces").document(workspaceId)
+        val msgRef = wsRef.collection("messages").document()
+        val batch = db.batch()
+        batch.set(
+            msgRef,
+            mapOf(
+                "workspaceId" to workspaceId,
+                "senderUid" to uid,
+                "senderName" to actorName,
+                "text" to cleanText,
+                "tag" to tag.label,
+                "taggedItems" to safeTaggedMaps,
+                "scanTitle" to cleanTitle,
+                "scanPageCount" to cleanPages.size,
+                "attachedScanItems" to attachedMaps,
+                "expireAt" to expireAt,
+                "createdAt" to FieldValue.serverTimestamp(),
+            ),
+        )
+        cleanPages.forEachIndexed { index, page ->
+            val pageRef = msgRef.collection("scanPages").document(index.toString())
+            batch.set(
+                pageRef,
+                mapOf(
+                    "bytes" to Blob.fromBytes(page.jpegBytes),
+                    "contentType" to "image/jpeg",
+                    "width" to page.width.coerceIn(1, 4096),
+                    "height" to page.height.coerceIn(1, 4096),
+                    "expireAt" to expireAt,
+                ),
+            )
+        }
+
+        return try {
+            batch.commit().await()
+            Result.success(msgRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, msgRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchSharedScanPage(
+        workspaceId: String,
+        messageId: String,
+        pageIndex: Int,
+    ): Result<SharedScanPage> {
+        try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (workspaceId.isBlank() || messageId.isBlank() || pageIndex < 0) {
+            return Result.failure(IllegalArgumentException("Invalid scan page reference."))
+        }
+        val pageRef = db.collection("workspaces")
+            .document(workspaceId)
+            .collection("messages")
+            .document(messageId)
+            .collection("scanPages")
+            .document(pageIndex.toString())
+        return try {
+            val snap = pageRef.get().await()
+            if (!snap.exists()) {
+                return Result.failure(NoSuchElementException("Scan page ${pageIndex + 1} was not found or has expired."))
+            }
+            val bytesBlob = snap.getBlob("bytes")
+            val rawBytes = bytesBlob?.toBytes()
+            if (rawBytes == null || rawBytes.isEmpty()) {
+                return Result.failure(IllegalStateException("Scan page ${pageIndex + 1} image data is missing."))
+            }
+            Result.success(
+                SharedScanPage(
+                    id = snap.id,
+                    bytes = bytesBlob,
+                    contentType = snap.getString("contentType") ?: "image/jpeg",
+                    width = (snap.getLong("width") ?: 0L).toInt(),
+                    height = (snap.getLong("height") ?: 0L).toInt(),
+                    expireAt = snap.getTimestamp("expireAt"),
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, pageRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteTeamMessage(
         workspaceId: String,
         messageId: String,
+        scanPageCount: Int = 0,
     ): Result<Unit> {
         try {
             requireUserId()
@@ -3220,13 +3446,84 @@ class InventoryRepository(
             .collection("messages")
             .document(messageId)
         return try {
-            msgRef.delete().await()
+            val pagesToDelete = scanPageCount.coerceIn(0, SharedScanUtils.MAX_SHARED_SCAN_PAGES)
+            val batch = db.batch()
+            for (pageIndex in 0 until pagesToDelete) {
+                batch.delete(msgRef.collection("scanPages").document(pageIndex.toString()))
+            }
+            batch.delete(msgRef)
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, msgRef.path)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Silent, small-batch cleanup of expired shared-scan messages (`expireAt < now`) for
+     * Workspace Owners and Supervisors. Workers never call this and failures never surface in UI.
+     */
+    suspend fun cleanupExpiredSharedScans(
+        workspace: Workspace,
+        nowMillis: Long = System.currentTimeMillis(),
+        maxMessages: Int = SharedScanUtils.MAX_EXPIRED_CLEANUP_MESSAGES,
+    ): Int {
+        val uid = auth.currentUser?.uid ?: return 0
+        if (workspace.id.isBlank() ||
+            uid !in workspace.memberUids ||
+            workspace.isMemberBlocked(uid) ||
+            !workspace.isSupervisorOrOwner(uid)
+        ) {
+            return 0
+        }
+        val safeMax = maxMessages.coerceIn(1, SharedScanUtils.MAX_EXPIRED_CLEANUP_MESSAGES)
+        val nowTimestamp = Timestamp(Date(nowMillis))
+        val wsRef = db.collection("workspaces").document(workspace.id)
+        return try {
+            val expiredSnap = wsRef.collection("messages")
+                .whereLessThan("expireAt", nowTimestamp)
+                .limit(safeMax.toLong())
+                .get()
+                .await()
+            val candidates = expiredSnap.documents.mapNotNull { doc -> documentToTeamMessage(doc) }
+            val expiredMessages = SharedScanUtils.selectExpiredMessagesForCleanup(
+                messages = candidates,
+                nowMillis = nowMillis,
+                maxMessages = safeMax,
+            )
+            if (expiredMessages.isEmpty()) return 0
+
+            var deletedCount = 0
+            for (chunk in expiredMessages.chunked(4)) {
+                val batch = db.batch()
+                for (msg in chunk) {
+                    val msgRef = wsRef.collection("messages").document(msg.id)
+                    val pageDocs = try {
+                        msgRef.collection("scanPages").get().await().documents
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    for (pageDoc in pageDocs) {
+                        val pageExpireAt = pageDoc.getTimestamp("expireAt")?.toDate()?.time
+                        if (msg.senderUid == uid || (pageExpireAt != null && pageExpireAt < nowMillis)) {
+                            batch.delete(pageDoc.reference)
+                        }
+                    }
+                    batch.delete(msgRef)
+                }
+                batch.commit().await()
+                deletedCount += chunk.size
+            }
+            deletedCount
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            0
         }
     }
 
@@ -4585,6 +4882,24 @@ class InventoryRepository(
                 )
             }
 
+            val attachedScanRaw = data["attachedScanItems"] as? List<*>
+            val attachedScanItems = attachedScanRaw.orEmpty().mapNotNull { entry ->
+                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                val nameVal = m["itemName"]?.toString().orEmpty()
+                if (nameVal.isBlank()) return@mapNotNull null
+                SharedScanItemRef(
+                    itemId = m["itemId"]?.toString().orEmpty(),
+                    sku = m["sku"]?.toString().orEmpty(),
+                    itemName = nameVal,
+                    qty = m["qty"]?.toString().orEmpty(),
+                    uom = m["uom"]?.toString().orEmpty(),
+                    warehouseName = m["warehouseName"]?.toString().orEmpty(),
+                    batchNumber = m["batchNumber"]?.toString().orEmpty(),
+                    expiryDate = m["expiryDate"]?.toString().orEmpty(),
+                )
+            }
+            val scanPageCount = (data["scanPageCount"] as? Number)?.toInt()?.coerceIn(0, 5) ?: 0
+
             TeamMessage(
                 id = doc.id,
                 workspaceId = data["workspaceId"]?.toString().orEmpty(),
@@ -4593,6 +4908,10 @@ class InventoryRepository(
                 text = data["text"]?.toString().orEmpty(),
                 tag = data["tag"]?.toString().orEmpty().ifBlank { MessageTagPriority.NOTE.label },
                 taggedItems = taggedItems,
+                scanTitle = data["scanTitle"]?.toString().orEmpty(),
+                scanPageCount = scanPageCount,
+                attachedScanItems = attachedScanItems,
+                expireAt = runCatching { doc.getTimestamp("expireAt") }.getOrNull(),
                 createdAt = runCatching {
                     doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }.getOrNull(),
@@ -4615,6 +4934,98 @@ class InventoryRepository(
         fun generateJoinCode(): String = buildString(6) {
             repeat(6) {
                 append(CODE_ALPHABET[random.nextInt(CODE_ALPHABET.length)])
+            }
+        }
+
+        internal suspend fun createDefaultWarehouseWithRetry(
+            retryDelayMs: Long = 200L,
+            writeDefaultWarehouse: suspend () -> Unit,
+        ) {
+            try {
+                writeDefaultWarehouse()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (retryDelayMs > 0L) {
+                    kotlinx.coroutines.delay(retryDelayMs)
+                }
+                writeDefaultWarehouse()
+            }
+        }
+
+        internal suspend fun executeDeleteWarehouse(
+            warehouse: Warehouse,
+            linkedItemsHint: List<InventoryItem> = emptyList(),
+            linkedBatchesHint: List<StockBatch> = emptyList(),
+            chunkSize: Int = 400,
+            isSessionLocked: suspend () -> Boolean = { false },
+            fetchLinkedItems: suspend () -> List<InventoryItem>,
+            fetchLinkedBatches: suspend () -> List<StockBatch>,
+            commitReassignChunk: suspend (
+                itemChunk: List<InventoryItem>,
+                batchChunk: List<StockBatch>,
+                deleteWarehouse: Boolean,
+            ) -> Unit,
+        ) {
+            if (isSessionLocked()) {
+                throw IllegalStateException("Unlock the count session before deleting a warehouse.")
+            }
+            val safeChunkSize = chunkSize.coerceIn(1, 450)
+            val queriedItems = fetchLinkedItems()
+            val itemsById = LinkedHashMap<String, InventoryItem>()
+            linkedItemsHint.forEach { if (it.id.isNotBlank()) itemsById[it.id] = it }
+            queriedItems.forEach { if (it.id.isNotBlank()) itemsById[it.id] = it }
+            val itemsToReassign = itemsById.values.filter {
+                it.id.isNotBlank() && WarehouseMatchUtils.itemMatchesDeletedWarehouse(it, warehouse)
+            }
+
+            val queriedBatches = fetchLinkedBatches()
+            val batchesById = LinkedHashMap<String, StockBatch>()
+            linkedBatchesHint.forEach { if (it.id.isNotBlank()) batchesById[it.id] = it }
+            queriedBatches.forEach { if (it.id.isNotBlank()) batchesById[it.id] = it }
+            val batchesToReassign = batchesById.values.filter {
+                it.id.isNotBlank() && WarehouseMatchUtils.batchMatchesDeletedWarehouse(it, warehouse)
+            }
+
+            val itemChunks = if (itemsToReassign.isEmpty()) emptyList() else itemsToReassign.chunked(safeChunkSize)
+            val batchChunks = if (batchesToReassign.isEmpty()) emptyList() else batchesToReassign.chunked(safeChunkSize)
+
+            if (itemChunks.isEmpty() && batchChunks.isEmpty()) {
+                commitReassignChunk(emptyList(), emptyList(), true)
+                return
+            }
+
+            var reassignedSkus = 0
+            var reassignedBatches = 0
+
+            itemChunks.forEachIndexed { idx, chunk ->
+                val deleteHere = batchChunks.isEmpty() && idx == itemChunks.lastIndex
+                try {
+                    commitReassignChunk(chunk, emptyList(), deleteHere)
+                    reassignedSkus += chunk.size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw IllegalStateException(
+                        "Reassigned $reassignedSkus of ${itemsToReassign.size} SKU(s) before error; warehouse was kept: ${e.localizedMessage ?: "Write failed"}",
+                        e,
+                    )
+                }
+            }
+
+            batchChunks.forEachIndexed { idx, chunk ->
+                val deleteHere = idx == batchChunks.lastIndex
+                try {
+                    commitReassignChunk(emptyList(), chunk, deleteHere)
+                    reassignedBatches += chunk.size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw IllegalStateException(
+                        "Reassigned $reassignedSkus of ${itemsToReassign.size} SKU(s) and $reassignedBatches of ${batchesToReassign.size} batch(es) before error; warehouse was kept: ${e.localizedMessage ?: "Write failed"}",
+                        e,
+                    )
+                }
             }
         }
 

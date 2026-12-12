@@ -20,6 +20,12 @@ data class SavedScanOutcome(
     val extractedText: String,
 )
 
+data class BatchScanSaveOutcome(
+    val savedOutcomes: List<SavedScanOutcome>,
+    val failedCount: Int = 0,
+    val errorMessage: String? = null,
+)
+
 class PrivateScanRepository(
     private val context: Context,
     private val database: PrivateScanDatabase = PrivateScanDatabase.getInstance(context),
@@ -115,6 +121,74 @@ class PrivateScanRepository(
             documentId = id,
             extractedText = extractedText,
         )
+    }
+
+    suspend fun saveScannedPagesFromUris(
+        pageUris: List<Uri>,
+        baseTitle: String,
+    ): BatchScanSaveOutcome = withContext(Dispatchers.IO) {
+        if (pageUris.isEmpty()) {
+            return@withContext BatchScanSaveOutcome(savedOutcomes = emptyList())
+        }
+        val cleanBaseTitle = baseTitle.trim().ifBlank { "Private Scan" }
+        val tempFiles = mutableListOf<File>()
+        try {
+            // Copy every temporary scanner URI into app-private storage immediately before OCR/DB work.
+            pageUris.forEach { uri ->
+                tempFiles += fileStorage.copyUriToTempCaptureFile(uri)
+            }
+            val savedOutcomes = mutableListOf<SavedScanOutcome>()
+            var failedCount = 0
+            var firstError: String? = null
+            tempFiles.forEachIndexed { index, tempFile ->
+                val pageTitle = if (tempFiles.size == 1) {
+                    cleanBaseTitle
+                } else {
+                    "$cleanBaseTitle (${index + 1}/${tempFiles.size})"
+                }
+                val decoded = runCatching {
+                    DocumentScanImageProcessor.decodeOrientedBitmap(
+                        context = context,
+                        uri = Uri.fromFile(tempFile),
+                        maxDimensionPx = 1800,
+                    )
+                }.getOrElse { err ->
+                    failedCount += 1
+                    if (firstError == null) firstError = err.localizedMessage ?: "Unable to read scanned page"
+                    null
+                }
+                if (decoded != null) {
+                    try {
+                        savedOutcomes += saveEditedScan(
+                            title = pageTitle,
+                            sourceBitmap = decoded,
+                            quarterTurns = 0,
+                            cropRect = NormalizedCropRect.FULL,
+                            filterMode = ScanFilterMode.ORIGINAL,
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failedCount += 1
+                        if (firstError == null) firstError = e.localizedMessage ?: "Failed to store scanned page"
+                    } finally {
+                        if (!decoded.isRecycled) {
+                            decoded.recycle()
+                        }
+                    }
+                } else if (firstError == null) {
+                    failedCount += 1
+                    firstError = "Unable to decode scanned page ${index + 1}"
+                }
+            }
+            BatchScanSaveOutcome(
+                savedOutcomes = savedOutcomes,
+                failedCount = failedCount,
+                errorMessage = firstError,
+            )
+        } finally {
+            tempFiles.forEach { it.delete() }
+        }
     }
 
     suspend fun updateExtractedText(documentId: String, extractedText: String) {

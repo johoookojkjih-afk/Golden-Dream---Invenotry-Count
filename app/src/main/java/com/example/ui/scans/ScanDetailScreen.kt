@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -59,6 +60,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,9 +69,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,7 +110,9 @@ import com.example.util.DocumentScanImageProcessor
 import com.example.util.QuantityAndSortUtils.formatDisplayQty
 import com.example.util.ScanFilterMode
 import com.example.util.ScanTextExtractor
+import com.example.util.SharedScanUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -118,6 +125,15 @@ fun ScanDetailDialog(
     imageFile: File,
     inventoryItems: List<InventoryItem> = emptyList(),
     isExtractingText: Boolean = false,
+    shareCandidatePages: List<ScannedDocumentWithItems> = listOf(documentWithItems),
+    isOnline: Boolean = true,
+    blindCountMode: Boolean = false,
+    isSharingToChat: Boolean = false,
+    onShareToChat: (
+        selectedPages: List<ScannedDocumentWithItems>,
+        onResult: (Result<String>) -> Unit,
+    ) -> Unit = { _, _ -> },
+    onShowMessage: (String) -> Unit = {},
     onBack: () -> Unit,
     onRenameScan: (newTitle: String, onDone: () -> Unit) -> Unit,
     onUpdateExtractedText: (newText: String, onDone: () -> Unit) -> Unit = { _, done -> done() },
@@ -159,6 +175,47 @@ fun ScanDetailDialog(
     var editingItem by remember { mutableStateOf<AttachedScanItemEntity?>(null) }
     var deletingItem by remember { mutableStateOf<AttachedScanItemEntity?>(null) }
     var showAddItemDialog by remember { mutableStateOf(false) }
+    var showSelectSharePagesDialog by remember(doc.id) { mutableStateOf(false) }
+    var showShareConfirmDialog by remember(doc.id) { mutableStateOf(false) }
+    var pendingSharePages by remember(doc.id) { mutableStateOf<List<ScannedDocumentWithItems>>(emptyList()) }
+    var shareFeedback by remember(doc.id) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val dialogSnackbarHostState = remember { SnackbarHostState() }
+    val dialogScope = rememberCoroutineScope()
+
+    val showShareBannerAndSnackbar: (Boolean, String) -> Unit = { isError, msg ->
+        shareFeedback = isError to msg
+        dialogScope.launch {
+            dialogSnackbarHostState.currentSnackbarData?.dismiss()
+            dialogSnackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val startShareToChatFlow: () -> Unit = {
+        if (!isSharingToChat) {
+            if (!isOnline) {
+                val offlineMsg = "Connect to the internet to share scan images in Team Chat"
+                showShareBannerAndSnackbar(true, offlineMsg)
+                onShowMessage(offlineMsg)
+            } else {
+                val candidates = shareCandidatePages.ifEmpty { listOf(documentWithItems) }
+                if (candidates.size > SharedScanUtils.MAX_SHARED_SCAN_PAGES) {
+                    val defaultSelection = buildList {
+                        add(documentWithItems)
+                        candidates.forEach { cand ->
+                            if (size < SharedScanUtils.MAX_SHARED_SCAN_PAGES && cand.document.id != documentWithItems.document.id) {
+                                add(cand)
+                            }
+                        }
+                    }
+                    pendingSharePages = defaultSelection
+                    showSelectSharePagesDialog = true
+                } else {
+                    pendingSharePages = candidates
+                    showShareConfirmDialog = true
+                }
+            }
+        }
+    }
 
     val loadedBitmap by produceState<Bitmap?>(initialValue = null, key1 = imageFile.absolutePath) {
         value = withContext(Dispatchers.IO) {
@@ -202,6 +259,7 @@ fun ScanDetailDialog(
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(hostState = dialogSnackbarHostState) },
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding(),
@@ -369,6 +427,65 @@ fun ScanDetailDialog(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     )
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ErpPrimaryButton(
+                                    onClick = startShareToChatFlow,
+                                    enabled = !isSharingToChat && imageFile.exists(),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("scan_detail_share_to_chat_button"),
+                                ) {
+                                    if (isSharingToChat) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Sharing to chat…", maxLines = 1)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Share,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Share to chat", maxLines = 1)
+                                    }
+                                }
+
+                                val currentFeedback = shareFeedback
+                                if (currentFeedback != null) {
+                                    val (isErr, msg) = currentFeedback
+                                    Surface(
+                                        color = if (isErr) MaterialTheme.colorScheme.errorContainer else semantic.matchBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isErr) MaterialTheme.colorScheme.error else semantic.matchFg.copy(alpha = 0.35f),
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("scan_detail_share_feedback_banner"),
+                                    ) {
+                                        Text(
+                                            text = msg,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (isErr) MaterialTheme.colorScheme.onErrorContainer else semantic.matchFg,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1013,6 +1130,208 @@ fun ScanDetailDialog(
                 TextButton(
                     onClick = { showEditExtractedTextDialog = false },
                     shape = ErpTokens.ButtonShape,
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showSelectSharePagesDialog) {
+        val candidates = shareCandidatePages.ifEmpty { listOf(documentWithItems) }
+        val selectedIds = remember(candidates, pendingSharePages) {
+            mutableStateListOf<String>().apply {
+                pendingSharePages.forEach { add(it.document.id) }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showSelectSharePagesDialog = false },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Choose up to 5 pages") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "This scan has ${candidates.size} pages. Select up to ${SharedScanUtils.MAX_SHARED_SCAN_PAGES} pages to share in Team Chat (${selectedIds.size}/${SharedScanUtils.MAX_SHARED_SCAN_PAGES} selected).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(
+                            items = candidates,
+                            key = { it.document.id },
+                        ) { candidate ->
+                            val isChecked = candidate.document.id in selectedIds
+                            val canSelectMore = selectedIds.size < SharedScanUtils.MAX_SHARED_SCAN_PAGES
+                            Surface(
+                                onClick = {
+                                    if (isChecked) {
+                                        selectedIds.remove(candidate.document.id)
+                                    } else if (canSelectMore) {
+                                        selectedIds.add(candidate.document.id)
+                                    }
+                                },
+                                color = if (isChecked) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                },
+                                shape = ErpTokens.ButtonShape,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        enabled = isChecked || canSelectMore,
+                                        onCheckedChange = { checked ->
+                                            if (checked && canSelectMore && !isChecked) {
+                                                selectedIds.add(candidate.document.id)
+                                            } else if (!checked) {
+                                                selectedIds.remove(candidate.document.id)
+                                            }
+                                        },
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = candidate.document.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val attachedLabel = if (candidate.attachedItems.isNotEmpty()) {
+                                            "${candidate.attachedItems.size} attached item(s)"
+                                        } else {
+                                            "No attached items"
+                                        }
+                                        Text(
+                                            text = attachedLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                ErpPrimaryButton(
+                    onClick = {
+                        val chosen = candidates.filter { it.document.id in selectedIds }
+                            .take(SharedScanUtils.MAX_SHARED_SCAN_PAGES)
+                        if (chosen.isNotEmpty()) {
+                            pendingSharePages = chosen
+                            showSelectSharePagesDialog = false
+                            showShareConfirmDialog = true
+                        }
+                    },
+                    enabled = selectedIds.isNotEmpty() && selectedIds.size <= SharedScanUtils.MAX_SHARED_SCAN_PAGES,
+                    modifier = Modifier.testTag("confirm_select_share_pages_button"),
+                ) {
+                    Text("Continue (${selectedIds.size})")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSelectSharePagesDialog = false },
+                    shape = ErpTokens.ButtonShape,
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showShareConfirmDialog) {
+        val pagesToConfirm = pendingSharePages.ifEmpty { listOf(documentWithItems) }
+        val totalAttached = pagesToConfirm.sumOf { it.attachedItems.size }
+        val pageSummary = if (pagesToConfirm.size == 1) "1 page" else "${pagesToConfirm.size} pages"
+        AlertDialog(
+            onDismissRequest = { if (!isSharingToChat) showShareConfirmDialog = false },
+            shape = ErpTokens.DialogShape,
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Share this scan with the whole team?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = buildString {
+                            append("This will post $pageSummary")
+                            if (totalAttached > 0) {
+                                append(" and $totalAttached attached item(s)")
+                            }
+                            append(" to Team Chat. Shared scans expire automatically after 30 days.")
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (blindCountMode) {
+                        Text(
+                            text = "Blind count mode is active: ERP stock balances will not be included.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = semantic.infoFg,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                ErpPrimaryButton(
+                    onClick = {
+                        if (!isOnline) {
+                            showShareConfirmDialog = false
+                            val offlineMsg = "Connect to the internet to share scan images in Team Chat"
+                            showShareBannerAndSnackbar(true, offlineMsg)
+                            onShowMessage(offlineMsg)
+                        } else if (!isSharingToChat) {
+                            shareFeedback = null
+                            showShareConfirmDialog = false
+                            onShareToChat(pagesToConfirm) { result ->
+                                result
+                                    .onSuccess { msg -> showShareBannerAndSnackbar(false, msg) }
+                                    .onFailure { err ->
+                                        showShareBannerAndSnackbar(
+                                            true,
+                                            err.localizedMessage ?: "Unable to share scan in Team Chat.",
+                                        )
+                                    }
+                            }
+                        }
+                    },
+                    enabled = !isSharingToChat,
+                    modifier = Modifier.testTag("confirm_share_scan_dialog_button"),
+                ) {
+                    Text("Share")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showShareConfirmDialog = false },
+                    enabled = !isSharingToChat,
+                    shape = ErpTokens.ButtonShape,
+                    modifier = Modifier.testTag("cancel_share_scan_dialog_button"),
                 ) {
                     Text("Cancel")
                 }

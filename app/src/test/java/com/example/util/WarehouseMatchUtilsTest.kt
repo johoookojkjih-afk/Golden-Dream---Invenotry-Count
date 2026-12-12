@@ -170,4 +170,40 @@ class WarehouseMatchUtilsTest {
         assertEquals("WH-COLD", enriched[1].warehouseId)
         assertEquals("", enriched[2].warehouseName)
     }
+
+    @Test
+    fun deletedWarehouseMatching_catchesIdCodeAndLegacyBlankIdName_withoutStealingOtherDepots() {
+        val byId = InventoryItem(id = "i1", warehouseId = "wh_north", warehouseName = "Stale Label")
+        val byCode = InventoryItem(id = "i2", warehouseId = "wh-n", warehouseName = "")
+        val byLegacyName = InventoryItem(id = "i3", warehouseId = "", warehouseName = " north depot ")
+        val explicitOtherIdWithSameName = InventoryItem(
+            id = "i4",
+            warehouseId = "wh_cold",
+            warehouseName = "North Depot",
+        )
+        val batchByLegacyName = StockBatch(id = "b1", itemId = "i1", warehouseId = "", warehouseName = "NORTH DEPOT")
+        val batchOtherWh = StockBatch(id = "b2", itemId = "i1", warehouseId = "wh_main", warehouseName = "Main Warehouse")
+
+        assertTrue(WarehouseMatchUtils.itemMatchesDeletedWarehouse(byId, northWh))
+        assertTrue(WarehouseMatchUtils.itemMatchesDeletedWarehouse(byCode, northWh))
+        assertTrue(WarehouseMatchUtils.itemMatchesDeletedWarehouse(byLegacyName, northWh))
+        assertFalse(WarehouseMatchUtils.itemMatchesDeletedWarehouse(explicitOtherIdWithSameName, northWh))
+        assertTrue(WarehouseMatchUtils.batchMatchesDeletedWarehouse(batchByLegacyName, northWh))
+        assertFalse(WarehouseMatchUtils.batchMatchesDeletedWarehouse(batchOtherWh, northWh))
+    }
+
+    @Test
+    fun zeroWarehouses_handledSafelyAcrossAllMatchAndAggregateHelpers() {
+        val items = listOf(
+            InventoryItem(id = "i1", warehouseId = "wh_missing", warehouseName = "Ghost Depot", inStockQty = 15.0),
+            InventoryItem(id = "i2", warehouseId = "", warehouseName = "", inStockQty = 5.0),
+        )
+        assertNull(WarehouseMatchUtils.resolveWarehouseForItem(items[0], emptyList()))
+        assertEquals(items, WarehouseMatchUtils.enrichItemsWarehouseDisplayNames(items, emptyList()))
+        val agg = WarehouseMatchUtils.computeWarehouseAggregates(items, emptyList())
+        assertTrue(agg.itemCountByWarehouse.isEmpty())
+        assertEquals(2, agg.unassignedItemsCount)
+        assertFalse(WarehouseMatchUtils.itemMatchesWarehouseFilter(items[0], "wh_any", emptyList()))
+        assertEquals("Unassigned Warehouse", WarehouseMatchUtils.dashboardBucketKey("", "", emptyList()).third)
+    }
 }
